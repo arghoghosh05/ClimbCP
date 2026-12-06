@@ -1,0 +1,32 @@
+# Environment & secrets
+.env
+# Environment & secrets
+.env
+.env.*
+*.local
+*.keystore
+*service-account*.json
+google-services.json
+GoogleService-Info.plist
+
+# Node / TypeScript
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+build/
+ios/Pods/
+ios/.symlinks/
+macos/Pods/
+macos/.symlinks/
+
+# Supabase local
+supabase/.temp/
+
+# OS files
+.DS_Store
