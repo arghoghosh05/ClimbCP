@@ -1,6 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { claimAndDrain } from '../src/sync/drain.js';
-import { runFullSync, runIncrementalSync, runEngine, runStreak } from '../src/sync/jobs.js';
+import { runFullSync, runIncrementalSync, runEngine, runLadder, runStreak } from '../src/sync/jobs.js';
 
 const url = process.env.SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -30,14 +30,18 @@ const result = await claimAndDrain(supabase, async (job) => {
     if (job.type === 'full_sync') await runFullSync(context, handleId);
     else if (job.type === 'incremental_sync') await runIncrementalSync(context, handleId);
     else if (job.type === 'engine') {
-      await runEngine(context, handleId);
-      await supabase.rpc('enqueue_job', {
-        type: 'streak',
-        payload: { handle_id: handleId },
-        priority: 5,
-        run_after: new Date().toISOString(),
-      });
-    } else if (job.type === 'streak') await runStreak(context, handleId);
+      const updated = await runEngine(context, handleId);
+      if (updated) {
+        const { error } = await supabase.rpc('enqueue_job', {
+          type: 'streak',
+          payload: { handle_id: handleId },
+          priority: 5,
+          run_after: new Date().toISOString(),
+        });
+        if (error) throw error;
+      }
+    } else if (job.type === 'ladder') await runLadder(context, handleId);
+    else if (job.type === 'streak') await runStreak(context, handleId);
     else throw new Error(`unsupported job type: ${job.type}`);
   } catch (error) {
     if (error instanceof Error && error.message === 'handle_not_found') {

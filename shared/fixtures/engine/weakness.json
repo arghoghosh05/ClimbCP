@@ -1,0 +1,22 @@
+{
+  "now": "2026-12-07T12:00:00.000Z",
+  "problems": [
+    { "problemKey": "p1", "rating": 1200, "tags": ["math", "greedy", "*special"] },
+    { "problemKey": "p2", "rating": 1300, "tags": ["math", "dp", "greedy"] },
+    { "problemKey": "p3", "rating": 1100, "tags": ["math", "dp"] },
+    { "problemKey": "p4", "rating": 1000, "tags": ["dp", "geometry"] }
+  ],
+  "submissions": [
+    { "problemKey": "p1", "verdict": "WA", "submittedAt": "2026-10-08T12:00:00.000Z" },
+    { "problemKey": "p1", "verdict": "AC", "submittedAt": "2026-11-07T12:00:00.000Z" },
+    { "problemKey": "p2", "verdict": "WA", "submittedAt": "2026-11-27T12:00:00.000Z" },
+    { "problemKey": "p2", "verdict": "AC", "submittedAt": "2026-11-28T12:00:00.000Z" },
+    { "problemKey": "p3", "verdict": "TLE", "submittedAt": "2026-12-02T12:00:00.000Z" },
+    { "problemKey": "p3", "verdict": "WA", "submittedAt": "2026-12-03T12:00:00.000Z" },
+    { "problemKey": "p3", "verdict": "WA", "submittedAt": "2026-12-04T12:00:00.000Z" },
+    { "problemKey": "p3", "verdict": "CE", "submittedAt": "2026-12-05T12:00:00.000Z" },
+    { "problemKey": "p3", "verdict": "OTHER", "submittedAt": "2026-12-06T12:00:00.000Z" },
+    { "problemKey": "p4", "verdict": "AC", "submittedAt": "2026-12-06T12:00:00.000Z" },
+    { "problemKey": "p4", "verdict": "CE", "submittedAt": "2026-12-07T00:00:00.000Z" }
+  ]
+}

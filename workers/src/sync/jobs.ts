@@ -3,6 +3,54 @@ import { mapVerdict } from './verdict.js';
 import { deriveSolves, type SubmissionFixture } from './deriveSolves.js';
 import { computeStreak } from './streak.js';
 import type { AcquireSlot, CfSubmission } from './types.js';
+import {
+  effectiveRating,
+  scoreWeakness,
+  type EngineSubmission,
+  type RatedProblem,
+  type SolvedProblemRating,
+} from '../engine/weakness.js';
+import {
+  generateLadder,
+  localDateInTimeZone,
+  unexploredCatalogTags,
+  type LadderCandidate,
+  type ServedProblem,
+} from '../engine/ladder.js';
+
+const QUERY_PAGE_SIZE = 1000;
+
+interface ProblemDbRow {
+  platform: string;
+  problem_key: string;
+  contest_id: number | null;
+  idx: string | null;
+  name: string;
+  contest_name: string | null;
+  rating: number | null;
+  tags: string[];
+  solved_count: number;
+  is_special: boolean;
+  canonical_key: string;
+}
+
+interface ContestDbRow {
+  contest_id: number;
+  name: string | null;
+  phase: string | null;
+}
+
+interface UserSolveDbRow {
+  handle_id: string;
+  problem_key: string;
+  first_ac_at: string | null;
+}
+
+interface SubmissionDbRow {
+  problem_key: string;
+  verdict: EngineSubmission['verdict'];
+  submitted_at: string;
+}
 
 export interface SyncContext {
   supabase: SupabaseClient;
@@ -36,11 +84,78 @@ async function cfGet(context: SyncContext, path: string): Promise<CfSubmission[]
 async function verifiedHandle(context: SyncContext, handleId: string) {
   const { data, error } = await context.supabase
     .from('handles')
-    .select('id,user_id,status,handle')
+    .select('id,user_id,status,handle,platform')
     .eq('id', handleId)
     .maybeSingle();
   if (error) throw error;
   return data?.status === 'verified' ? data : null;
+}
+
+async function fetchAllPages<T>(
+  readPage: (start: number, end: number) => PromiseLike<{
+    data: T[] | null;
+    error: { message: string } | null;
+  }>,
+): Promise<T[]> {
+  const rows: T[] = [];
+  for (let start = 0; ; start += QUERY_PAGE_SIZE) {
+    const { data, error } = await readPage(start, start + QUERY_PAGE_SIZE - 1);
+    if (error) throw error;
+    const page = data ?? [];
+    rows.push(...page);
+    if (page.length < QUERY_PAGE_SIZE) return rows;
+  }
+}
+
+async function loadProblems(context: SyncContext, platform: string): Promise<ProblemDbRow[]> {
+  return fetchAllPages<ProblemDbRow>((start, end) =>
+    context.supabase
+      .from('problems')
+      .select('platform,problem_key,contest_id,idx,name,contest_name,rating,tags,solved_count,is_special,canonical_key')
+      .eq('platform', platform)
+      .order('problem_key')
+      .range(start, end),
+  );
+}
+
+async function loadContests(context: SyncContext): Promise<ContestDbRow[]> {
+  return fetchAllPages<ContestDbRow>((start, end) =>
+    context.supabase
+      .from('contests')
+      .select('contest_id,name,phase')
+      .eq('platform', 'codeforces')
+      .order('contest_id')
+      .range(start, end),
+  );
+}
+
+async function loadUserSolves(context: SyncContext, handleIds: string[]): Promise<UserSolveDbRow[]> {
+  if (handleIds.length === 0) return [];
+  return fetchAllPages<UserSolveDbRow>((start, end) =>
+    context.supabase
+      .from('solves')
+      .select('handle_id,problem_key,first_ac_at')
+      .in('handle_id', handleIds)
+      .order('handle_id')
+      .order('problem_key')
+      .range(start, end),
+  );
+}
+
+function toRatedProblem(row: ProblemDbRow, contestPhase: string | null): RatedProblem {
+  return {
+    problemKey: row.problem_key,
+    canonicalKey: row.canonical_key,
+    rating: row.rating,
+    tags: row.tags ?? [],
+    solvedCount: row.solved_count ?? 0,
+    isSpecial: row.is_special ?? false,
+    contestId: row.contest_id,
+    contestName: row.contest_name,
+    contestPhase,
+    name: row.name,
+    idx: row.idx,
+  };
 }
 
 async function insertSubmissions(context: SyncContext, handleId: string, items: CfSubmission[]) {
@@ -142,39 +257,282 @@ async function enqueueEngine(context: SyncContext, handleId: string) {
   });
 }
 
-export async function runEngine(context: SyncContext, handleId: string): Promise<void> {
+export async function runEngine(context: SyncContext, handleId: string): Promise<boolean> {
   const handle = await verifiedHandle(context, handleId);
-  if (!handle) return;
-  const { data, error } = await context.supabase
-    .from('submissions')
-    .select('problem_key,verdict,submitted_at')
-    .eq('handle_id', handleId);
-  if (error) throw error;
-  const fixtures: SubmissionFixture[] = (data ?? []).map((row) => ({
+  if (!handle || handle.platform !== 'codeforces') return false;
+  const data = await fetchAllPages<SubmissionDbRow>((start, end) =>
+    context.supabase
+      .from('submissions')
+      .select('problem_key,verdict,submitted_at')
+      .eq('handle_id', handleId)
+      .order('id')
+      .range(start, end),
+  );
+  const fixtures: SubmissionFixture[] = data.map((row) => ({
     problemKey: row.problem_key,
     verdict: row.verdict,
     submittedAt: new Date(row.submitted_at).getTime() / 1000,
   }));
   const solves = deriveSolves(fixtures);
-
-  await context.supabase.from('solves').delete().eq('handle_id', handleId);
-  if (solves.length > 0) {
-    const rows = solves.map((solve) => ({
-      handle_id: handleId,
-      problem_key: solve.problemKey,
-      first_attempt_at: solve.firstAttemptAt,
-      last_attempt_at: solve.lastAttemptAt,
-      first_ac_at: solve.firstAcAt,
-      wrong_before_ac: solve.wrongBeforeAc,
-      wa: solve.wa,
-      tle: solve.tle,
-      mle: solve.mle,
-      re: solve.re,
-      time_to_ac_s: solve.timeToAcS,
+  const [problemRows, statsResult] = await Promise.all([
+    loadProblems(context, 'codeforces'),
+    context.supabase
+      .from('public_handle_stats')
+      .select('rating')
+      .eq('platform', handle.platform)
+      .eq('handle_key', handle.handle.toLowerCase())
+      .maybeSingle(),
+  ]);
+  if (statsResult.error) throw statsResult.error;
+  const contestRows = await loadContests(context);
+  const contestPhases = new Map(contestRows.map((contest) => [contest.contest_id, contest.phase]));
+  const problems = new Map<string, RatedProblem>(
+    problemRows.map((row) => [
+      row.problem_key,
+      toRatedProblem(
+        row,
+        row.contest_id == null ? null : contestPhases.get(row.contest_id) ?? null,
+      ),
+    ]),
+  );
+  const engineSubmissions: EngineSubmission[] = data.map((row) => ({
+    problemKey: row.problem_key,
+    verdict: row.verdict,
+    submittedAt: new Date(row.submitted_at).getTime(),
+  }));
+  const now = Date.now();
+  const solvedRatings: SolvedProblemRating[] = solves
+    .filter((solve) => solve.firstAcAt != null)
+    .map((solve) => ({
+      problemKey: solve.problemKey,
+      rating: problems.get(solve.problemKey)?.rating ?? null,
+      firstAcAt: solve.firstAcAt == null ? null : Date.parse(solve.firstAcAt),
     }));
-    const { error: insertError } = await context.supabase.from('solves').insert(rows);
-    if (insertError) throw insertError;
+  const effective = effectiveRating(statsResult.data?.rating ?? null, solvedRatings, now);
+  const tagScores = scoreWeakness(
+    engineSubmissions,
+    problems,
+    effective.bandLo,
+    effective.bandHi,
+    now,
+  );
+  const { data: writeSucceeded, error: writeError } = await context.supabase.rpc(
+    'replace_engine_results',
+    {
+      p_handle_id: handleId,
+      p_solves: solves.map((solve) => ({
+        problem_key: solve.problemKey,
+        first_attempt_at: solve.firstAttemptAt,
+        last_attempt_at: solve.lastAttemptAt,
+        first_ac_at: solve.firstAcAt,
+        wrong_before_ac: solve.wrongBeforeAc,
+        wa: solve.wa,
+        tle: solve.tle,
+        mle: solve.mle,
+        re: solve.re,
+        time_to_ac_s: solve.timeToAcS,
+      })),
+      p_tag_scores: tagScores.tags.map((tag) => ({
+        tag: tag.tag,
+        band_lo: tag.bandLo,
+        band_hi: tag.bandHi,
+        attempts: tag.attempts,
+        solved: tag.solved,
+        ac_rate: tag.acRate,
+        wrong_norm: tag.wrongNorm,
+        recency_u: tag.recencyU,
+        weakness: tag.weakness,
+        status: tag.status,
+        wa: tag.wa,
+        tle: tag.tle,
+        mle: tag.mle,
+        re: tag.re,
+        friction14: tag.friction14,
+      })),
+    },
+  );
+  if (writeError) throw writeError;
+  return writeSucceeded === true;
+}
+
+export async function runLadder(context: SyncContext, handleId: string): Promise<void> {
+  const handle = await verifiedHandle(context, handleId);
+  if (!handle || handle.platform !== 'codeforces') return;
+  const [{ data: profile, error: profileError }, { data: state, error: stateError }] = await Promise.all([
+    context.supabase
+      .from('profiles')
+      .select('tz')
+      .eq('id', handle.user_id)
+      .maybeSingle(),
+    context.supabase
+      .from('ladder_state')
+      .select('rating_offset')
+      .eq('handle_id', handleId)
+      .maybeSingle(),
+  ]);
+  if (profileError) throw profileError;
+  if (stateError) throw stateError;
+  const timeZone = profile?.tz ?? 'UTC';
+  const localDate = localDateInTimeZone(Date.now(), timeZone);
+  const { data: existing, error: existingError } = await context.supabase
+    .from('daily_ladders')
+    .select('slot')
+    .eq('handle_id', handleId)
+    .eq('day', localDate)
+    .limit(1);
+  if (existingError) throw existingError;
+  if (existing && existing.length > 0) return;
+
+  const [{ data: verifiedHandles, error: handlesError }, { data: scoreRows, error: scoresError }] =
+    await Promise.all([
+      context.supabase
+        .from('handles')
+        .select('id,platform')
+        .eq('user_id', handle.user_id)
+        .eq('status', 'verified'),
+      context.supabase
+        .from('tag_scores')
+        .select('tag,band_lo,band_hi,attempts,solved,ac_rate,wrong_norm,recency_u,weakness,status,wa,tle,mle,re,friction14')
+        .eq('handle_id', handleId),
+    ]);
+  if (handlesError) throw handlesError;
+  if (scoresError) throw scoresError;
+  const ownerHandles = verifiedHandles ?? [];
+  const ownerHandleIds = ownerHandles.map(({ id }) => id);
+  const platformByHandle = new Map(ownerHandles.map(({ id, platform }) => [id, platform]));
+  const allUserSolves = await loadUserSolves(context, ownerHandleIds);
+  const platforms = [...new Set(ownerHandles.map(({ platform }) => platform))];
+  const problemRowsByPlatform = new Map<string, ProblemDbRow[]>();
+  const allContests = await loadContests(context);
+  const contestPhases = new Map(allContests.map((contest) => [contest.contest_id, contest.phase]));
+  for (const platform of platforms) {
+    problemRowsByPlatform.set(platform, await loadProblems(context, platform));
   }
+  const canonicalByPlatformProblem = new Map<string, string>();
+  for (const [platform, rows] of problemRowsByPlatform) {
+    for (const row of rows) {
+      canonicalByPlatformProblem.set(`${platform}|${row.problem_key}`, row.canonical_key);
+    }
+  }
+  const solvedProblemKeys = allUserSolves
+    .filter((solve) => platformByHandle.has(solve.handle_id))
+    .filter((solve) => solve.first_ac_at != null)
+    .filter((solve) => platformByHandle.get(solve.handle_id) === handle.platform)
+    .map(({ problem_key }) => problem_key);
+  const solvedCanonicalKeys = allUserSolves
+    .filter((solve) => solve.first_ac_at != null)
+    .map((solve) => canonicalByPlatformProblem.get(
+      `${platformByHandle.get(solve.handle_id)}|${solve.problem_key}`,
+    ))
+    .filter((key): key is string => key != null);
+
+  const problemRows = problemRowsByPlatform.get(handle.platform) ?? [];
+  const candidates: LadderCandidate[] = problemRows.map((row) =>
+    toRatedProblem(
+      row,
+      row.contest_id == null ? null : contestPhases.get(row.contest_id) ?? null,
+    ),
+  );
+  const solvesForHandle = allUserSolves.filter((solve) => solve.handle_id === handleId);
+  const [submissionRows, statsResult] = await Promise.all([
+    fetchAllPages<SubmissionDbRow>((start, end) =>
+      context.supabase
+        .from('submissions')
+        .select('problem_key,verdict,submitted_at')
+        .eq('handle_id', handleId)
+        .order('id')
+        .range(start, end),
+    ),
+    context.supabase
+    .from('public_handle_stats')
+    .select('rating')
+    .eq('platform', handle.platform)
+    .eq('handle_key', handle.handle.toLowerCase())
+    .maybeSingle(),
+  ]);
+  if (statsResult.error) throw statsResult.error;
+  const problemMap = new Map<string, RatedProblem>(
+    problemRows.map((row) => [
+      row.problem_key,
+      toRatedProblem(
+        row,
+        row.contest_id == null ? null : contestPhases.get(row.contest_id) ?? null,
+      ),
+    ]),
+  );
+  const solvedRatings: SolvedProblemRating[] = solvesForHandle
+    .filter(({ first_ac_at }) => first_ac_at != null)
+    .map(({ problem_key, first_ac_at }) => ({
+      problemKey: problem_key,
+      rating: problemMap.get(problem_key)?.rating ?? null,
+      firstAcAt: first_ac_at == null ? null : Date.parse(first_ac_at),
+    }));
+  const effective = effectiveRating(statsResult.data?.rating ?? null, solvedRatings, Date.now());
+  const weakness = scoreWeakness(
+    submissionRows.map((row) => ({
+      problemKey: row.problem_key,
+      verdict: row.verdict,
+      submittedAt: Date.parse(row.submitted_at),
+    })),
+    problemMap,
+    effective.bandLo,
+    effective.bandHi,
+    Date.now(),
+  );
+  const recentFrom = shiftLocalDate(localDate, -13);
+  const { data: previousRows, error: previousError } = await context.supabase
+    .from('daily_ladders')
+    .select('handle_id,day,problem_key')
+    .in('handle_id', ownerHandleIds)
+    .gte('day', recentFrom)
+    .lte('day', localDate);
+  if (previousError) throw previousError;
+  const recentlyServed: ServedProblem[] = (previousRows ?? []).map((row) => {
+    const platform = platformByHandle.get(row.handle_id);
+    return {
+      problemKey: row.problem_key,
+      canonicalKey: row.problem_key == null || platform == null
+        ? null
+        : canonicalByPlatformProblem.get(`${platform}|${row.problem_key}`) ?? null,
+      day: row.day,
+    };
+  });
+  const ladder = generateLadder({
+    userId: handle.user_id,
+    localDate,
+    rating: effective.snappedRating,
+    ratingOffset: state?.rating_offset ?? 0,
+    weakness,
+    unexploredTags: unexploredCatalogTags(candidates, scoreRows ?? []),
+    candidates,
+    solvedProblemKeys: solvesForHandle
+      .filter(({ first_ac_at }) => first_ac_at != null)
+      .map(({ problem_key }) => problem_key),
+    solvedCanonicalKeys,
+    recentlyServed,
+  });
+  const { data: inserted, error: insertError } = await context.supabase.rpc('insert_daily_ladder', {
+    p_handle_id: handleId,
+    p_day: localDate,
+    p_rows: ladder.map((slot) => ({
+      slot: slot.slot,
+      problem_key: slot.problemKey,
+      target_tag: slot.targetTag,
+      tag2: slot.tag2,
+      rating_lo: slot.ratingLo,
+      rating_hi: slot.ratingHi,
+      justification: slot.justification,
+      status: slot.status,
+    })),
+  });
+  if (insertError) throw insertError;
+  if (inserted !== true) return;
+}
+
+function shiftLocalDate(date: string, days: number): string {
+  const shifted = new Date(`${date}T00:00:00.000Z`);
+  shifted.setUTCDate(shifted.getUTCDate() + days);
+  return shifted.toISOString().slice(0, 10);
 }
 
 export async function runStreak(context: SyncContext, handleId: string): Promise<void> {

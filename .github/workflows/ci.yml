@@ -46,6 +46,34 @@ jobs:
       - run: supabase start
       - run: supabase test db
 
+  engine-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.67.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.14.0"
+          cache: npm
+          cache-dependency-path: workers/package-lock.json
+      - run: supabase start
+      - name: Export local Supabase credentials
+        run: |
+          supabase status -o env > "$RUNNER_TEMP/supabase.env"
+          . "$RUNNER_TEMP/supabase.env"
+          {
+            printf 'SUPABASE_URL=%s\n' "$API_URL"
+            printf 'SUPABASE_SERVICE_ROLE_KEY=%s\n' "$SERVICE_ROLE_KEY"
+          } >> "$GITHUB_ENV"
+      - run: npm ci
+        working-directory: workers
+      - run: npm test
+        working-directory: workers
+      - run: npm run build
+        working-directory: workers
+
   deno:
     runs-on: ubuntu-latest
     steps:
