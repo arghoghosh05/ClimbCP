@@ -18,7 +18,10 @@ abstract interface class HandleRepository {
   Future<void> addHandle(String handle);
   Future<void> removeHandle(String id);
   Future<bool> handleExists(String handle);
-  Future<Map<String, dynamic>> startVerification(String handleId, {String method = 'profile_field'});
+  Future<Map<String, dynamic>> startVerification(
+    String handleId, {
+    String method = 'profile_field',
+  });
   Future<Map<String, dynamic>> checkVerification(String handleId);
   Future<Map<String, dynamic>> getSyncStatus(String handleId);
   Future<Map<String, dynamic>> requestSync(String handleId);
@@ -57,7 +60,11 @@ class SupabaseAuthRepository implements AuthRepository {
     final user = Supabase.instance.client.auth.currentUser;
     if (user == null) return false;
     final client = Supabase.instance.client;
-    final existing = await client.from('profiles').select('id').eq('id', user.id).maybeSingle();
+    final existing = await client
+        .from('profiles')
+        .select('id')
+        .eq('id', user.id)
+        .maybeSingle();
     if (existing != null) return false;
     final timezone = await FlutterTimezone.getLocalTimezone();
     await client.from('profiles').insert({
@@ -125,7 +132,10 @@ class SupabaseHandleRepository implements HandleRepository {
   }
 
   @override
-  Future<Map<String, dynamic>> startVerification(String handleId, {String method = 'profile_field'}) async {
+  Future<Map<String, dynamic>> startVerification(
+    String handleId, {
+    String method = 'profile_field',
+  }) async {
     final result = await Supabase.instance.client.functions.invoke(
       'start-verification',
       body: {'handle_id': handleId, 'method': method},
@@ -191,23 +201,13 @@ class SupabaseTodayRepository implements TodayRepository {
     if (user == null) throw const AuthException('Not signed in');
 
     final summary = Map<String, dynamic>.from(
-      await client.rpc(
-        'get_today_summary',
-        params: {'p_handle_id': handleId},
-      ) as Map,
+      await client.rpc('get_today_summary', params: {'p_handle_id': handleId})
+          as Map,
     );
     final localDate = summary['local_date'] as String;
-    final syncStatus = Map<String, dynamic>.from(
-      await client.rpc(
-        'get_sync_status',
-        params: {'handle_id': handleId},
-      ) as Map,
+    final solvedAtLocal = Map<String, dynamic>.from(
+      summary['ladder_solved_at_local'] as Map? ?? const {},
     );
-    final streakRow = await client
-        .from('streaks')
-        .select('current')
-        .eq('user_id', user.id)
-        .maybeSingle();
     final ladderState = await client
         .from('ladder_state')
         .select('mode')
@@ -253,7 +253,8 @@ class SupabaseTodayRepository implements TodayRepository {
     };
     final ladder = ladders.map((raw) {
       final row = Map<String, dynamic>.from(raw as Map);
-      final details = problemByKey[row['problem_key']] ?? const <String, dynamic>{};
+      final details =
+          problemByKey[row['problem_key']] ?? const <String, dynamic>{};
       return TodayLadderRow(
         slot: (row['slot'] as num).toInt(),
         status: row['status'] as String,
@@ -265,6 +266,7 @@ class SupabaseTodayRepository implements TodayRepository {
         tag2: row['tag2'] as String?,
         justification: row['justification'] as String?,
         justificationSource: row['justification_src'] as String?,
+        solvedAtLocal: solvedAtLocal[row['slot'].toString()] as String?,
       );
     }).toList();
     final tags = (tagRows as List<dynamic>).map((raw) {
@@ -287,12 +289,21 @@ class SupabaseTodayRepository implements TodayRepository {
 
     return TodaySnapshot(
       localDate: localDate,
+      timeZone: summary['tz'] as String,
       solvedToday: (summary['solved_today'] as num).toInt(),
-      streak: (streakRow?['current'] as num?)?.toInt() ?? 0,
-      lastSyncedAt: DateTime.tryParse(syncStatus['last_synced_at'] as String? ?? ''),
-      lastError: syncStatus['last_error'] as String?,
-      syncQueued: syncStatus['queued'] == true,
-      syncJobStatus: syncStatus['job_status'] as String?,
+      streak: (summary['streak_effective'] as num).toInt(),
+      streakLongest: (summary['streak_longest'] as num).toInt(),
+      ladderSolved: (summary['ladder_solved'] as num).toInt(),
+      ladderTotal: (summary['ladder_total'] as num).toInt(),
+      nextLocalMidnight: DateTime.tryParse(
+        summary['next_local_midnight'] as String? ?? '',
+      ),
+      lastSyncedAt: DateTime.tryParse(
+        summary['last_synced_at'] as String? ?? '',
+      ),
+      lastError: summary['last_error'] as String?,
+      syncQueued: summary['sync_queued'] == true,
+      syncJobStatus: summary['sync_job_status'] as String?,
       ladderMode: ladderState?['mode'] as String? ?? 'normal',
       ladder: ladder,
       tagScores: tags,
@@ -366,7 +377,10 @@ class SupabaseLookupRepository implements LookupRepository {
   Future<void> rememberSearch(String handle) async {
     final prefs = await SharedPreferences.getInstance();
     final recent = prefs.getStringList(recentKey) ?? <String>[];
-    final updated = [handle, ...recent.where((item) => item != handle)].take(8).toList();
+    final updated = [
+      handle,
+      ...recent.where((item) => item != handle),
+    ].take(8).toList();
     await prefs.setStringList(recentKey, updated);
   }
 }

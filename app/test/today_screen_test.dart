@@ -22,6 +22,8 @@ class FakeTodayRepository implements TodayRepository {
   bool failLoad = false;
   int syncRequests = 0;
   int ladderRequests = 0;
+  int loadCalls = 0;
+  List<TodaySnapshot>? loadQueue;
 
   @override
   Future<Map<String, dynamic>> getSyncStatus(String handleId) async {
@@ -36,7 +38,10 @@ class FakeTodayRepository implements TodayRepository {
 
   @override
   Future<TodaySnapshot> load(String handleId) async {
+    loadCalls++;
     if (failLoad) throw StateError('fixture load error');
+    final queued = loadQueue;
+    if (queued != null && queued.isNotEmpty) return queued.removeAt(0);
     return snapshot;
   }
 
@@ -60,6 +65,7 @@ class FakeTodayRepository implements TodayRepository {
 }
 
 TodaySnapshot todaySnapshot({
+  String localDate = '2026-12-07',
   List<TodayLadderRow> ladder = const [],
   List<TodayTagScore> tagScores = const [],
   List<String> unexploredTags = const [],
@@ -69,11 +75,21 @@ TodaySnapshot todaySnapshot({
   String? syncJobStatus,
   String? lastError,
   String ladderMode = 'normal',
+  String timeZone = 'Asia/Dhaka',
+  int ladderSolved = 0,
+  int ladderTotal = 3,
+  int streakLongest = 4,
+  DateTime? nextLocalMidnight,
 }) {
   return TodaySnapshot(
-    localDate: '2026-12-07',
+    localDate: localDate,
+    timeZone: timeZone,
     solvedToday: 2,
     streak: 4,
+    streakLongest: streakLongest,
+    ladderSolved: ladderSolved,
+    ladderTotal: ladderTotal,
+    nextLocalMidnight: nextLocalMidnight,
     lastSyncedAt: lastSyncedAt,
     lastError: lastError,
     syncQueued: syncQueued,
@@ -95,6 +111,7 @@ TodayLadderRow ladderRow({
   int? rating = 1400,
   String? targetTag = 'math',
   String? tag2,
+  String? solvedAtLocal,
 }) {
   return TodayLadderRow(
     slot: slot,
@@ -108,6 +125,7 @@ TodayLadderRow ladderRow({
     justification:
         'Warm-up on math at 1400. Build momentum before the core problem.',
     justificationSource: 'template',
+    solvedAtLocal: solvedAtLocal,
   );
 }
 
@@ -147,7 +165,12 @@ void main() {
       ..snapshot = todaySnapshot(
         ladder: [
           ladderRow(),
-          ladderRow(slot: 2, status: 'solved', problemKey: '1352A'),
+          ladderRow(
+            slot: 2,
+            status: 'solved',
+            problemKey: '1352A',
+            solvedAtLocal: '17:05',
+          ),
           ladderRow(
             slot: 3,
             status: 'unavailable',
@@ -161,20 +184,153 @@ void main() {
         unexploredTags: ['graphs', 'dp'],
         times: [120, 600, 2400],
         lastSyncedAt: DateTime.now(),
+        ladderSolved: 1,
       );
     await tester.pumpWidget(testApp(const TodayScreen(), repository));
     await tester.pumpAndSettle();
 
     expect(find.text('SOLVED TODAY: 2'), findsOneWidget);
+    expect(find.text('LADDER 1/3'), findsOneWidget);
     expect(find.text('STREAK 4'), findsOneWidget);
     expect(find.text('AC'), findsOneWidget);
+    expect(find.text('SOLVED AT 17:05'), findsOneWidget);
+    expect(find.text('I SOLVED IT, CHECK NOW'), findsOneWidget);
     expect(find.text('NO MATCH TODAY'), findsOneWidget);
     expect(find.text('OPEN PROBLEM'), findsNWidgets(2));
+    expect(find.text('SYNCED RECENTLY'), findsNWidgets(2));
+    await tester.scrollUntilVisible(find.text('UNEXPLORED'), 300);
     expect(find.text('UNEXPLORED'), findsOneWidget);
     expect(find.text('NEED 3 SCORED TAGS'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('MEDIAN 10M'), 300);
     expect(find.text('MEDIAN 10M'), findsOneWidget);
-    expect(find.text('SYNCED RECENTLY'), findsNWidgets(2));
+  });
+
+  testWidgets(
+    'shows a completed ladder state when all three slots are solved',
+    (tester) async {
+      final repository = FakeTodayRepository()
+        ..snapshot = todaySnapshot(
+          ladder: [
+            ladderRow(status: 'solved', solvedAtLocal: '09:10'),
+            ladderRow(slot: 2, status: 'solved', problemKey: '1352A'),
+            ladderRow(slot: 3, status: 'solved', problemKey: '1352B'),
+          ],
+          ladderSolved: 3,
+        );
+      await tester.pumpWidget(testApp(const TodayScreen(), repository));
+      await tester.pumpAndSettle();
+
+      expect(find.text('LADDER 3/3'), findsOneWidget);
+      await tester.scrollUntilVisible(find.text('LADDER COMPLETE'), 300);
+      expect(find.text('LADDER COMPLETE'), findsOneWidget);
+      expect(find.text('I SOLVED IT, CHECK NOW'), findsNothing);
+    },
+  );
+
+  testWidgets('check-now requests a sync without writing ladder state', (
+    tester,
+  ) async {
+    final repository = FakeTodayRepository()
+      ..snapshot = todaySnapshot(
+        ladder: [ladderRow()],
+        lastSyncedAt: DateTime.now().subtract(const Duration(minutes: 20)),
+      );
+    await tester.pumpWidget(testApp(const TodayScreen(), repository));
+    await tester.pumpAndSettle();
+    final requestsBeforeTap = repository.syncRequests;
+
+    await tester.drag(find.byType(ListView).last, const Offset(0, -700));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('I SOLVED IT, CHECK NOW'));
+    await tester.pump();
+
+    expect(repository.syncRequests, requestsBeforeTap + 1);
+    expect(repository.ladderRequests, 0);
+  });
+
+  testWidgets('refreshes the complete snapshot after sync completes', (
+    tester,
+  ) async {
+    var now = DateTime.utc(2026, 12, 7, 12);
+    final pending = todaySnapshot(
+      ladder: [ladderRow()],
+      lastSyncedAt: now.subtract(const Duration(minutes: 20)),
+    );
+    final complete = todaySnapshot(
+      ladder: [ladderRow(status: 'solved', solvedAtLocal: '18:30')],
+      ladderSolved: 1,
+      tagScores: const [],
+      lastSyncedAt: now.add(const Duration(seconds: 1)),
+    );
+    final repository = FakeTodayRepository()
+      ..snapshot = pending
+      ..loadQueue = [pending, complete]
+      ..syncStatus = {
+        'queued': false,
+        'job_status': null,
+        'last_synced_at': now.add(const Duration(seconds: 1)).toIso8601String(),
+        'last_error': null,
+      };
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [todayRepositoryProvider.overrideWithValue(repository)],
+        child: MaterialApp(
+          theme: bundledFontTheme(),
+          home: TodayScreen(now: () => now),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(AppButton, 'SYNC NOW'));
+    await tester.pump();
+    await tester.pumpAndSettle();
+
+    expect(repository.loadCalls, greaterThanOrEqualTo(2));
+    expect(find.text('LADDER 1/3'), findsOneWidget);
+    expect(find.text('SOLVED AT 18:30'), findsOneWidget);
+  });
+
+  testWidgets('wraps Today data in pull-to-refresh', (tester) async {
+    final repository = FakeTodayRepository()
+      ..snapshot = todaySnapshot(ladder: [ladderRow()]);
+    await tester.pumpWidget(testApp(const TodayScreen(), repository));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(RefreshIndicator), findsOneWidget);
+  });
+
+  testWidgets('refreshes and requests the new ladder at local midnight', (
+    tester,
+  ) async {
+    var now = DateTime.utc(2026, 12, 7, 17, 50);
+    final today = todaySnapshot(
+      ladder: [ladderRow()],
+      nextLocalMidnight: DateTime.utc(2026, 12, 7, 18),
+    );
+    final tomorrow = todaySnapshot(
+      localDate: '2026-12-08',
+      nextLocalMidnight: DateTime.utc(2026, 12, 8, 18),
+    );
+    final repository = FakeTodayRepository()
+      ..snapshot = today
+      ..loadQueue = [today, tomorrow];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [todayRepositoryProvider.overrideWithValue(repository)],
+        child: MaterialApp(
+          theme: bundledFontTheme(),
+          home: TodayScreen(now: () => now),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    now = now.add(const Duration(minutes: 10));
+    await tester.pump(const Duration(minutes: 10));
+    await tester.pump();
+
+    expect(repository.ladderRequests, 1);
+    expect(repository.loadCalls, greaterThanOrEqualTo(2));
   });
 
   testWidgets('shows loading request status and completes sync polling', (

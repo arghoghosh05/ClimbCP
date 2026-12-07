@@ -12,8 +12,9 @@ import '../../data/repositories.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/primitives.dart';
 
-final todayRepositoryProvider =
-    Provider<TodayRepository>((ref) => SupabaseTodayRepository());
+final todayRepositoryProvider = Provider<TodayRepository>(
+  (ref) => SupabaseTodayRepository(),
+);
 
 enum SyncUiState {
   idle,
@@ -53,6 +54,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen>
   DateTime? _ladderStartedAt;
   Timer? _syncTimer;
   Timer? _ladderTimer;
+  Timer? _midnightTimer;
 
   @override
   void initState() {
@@ -66,6 +68,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen>
     WidgetsBinding.instance.removeObserver(this);
     _syncTimer?.cancel();
     _ladderTimer?.cancel();
+    _midnightTimer?.cancel();
     super.dispose();
   }
 
@@ -81,7 +84,9 @@ class _TodayScreenState extends ConsumerState<TodayScreen>
       await ref.read(todayRepositoryProvider).touchLastSeen();
       await _loadHandles();
     } catch (exception) {
-      if (mounted) setState(() => error = 'COULD NOT REFRESH TODAY: $exception');
+      if (mounted) {
+        setState(() => error = 'COULD NOT REFRESH TODAY: $exception');
+      }
     }
   }
 
@@ -96,6 +101,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen>
     });
     _syncTimer?.cancel();
     _ladderTimer?.cancel();
+    _midnightTimer?.cancel();
     try {
       final repository = ref.read(todayRepositoryProvider);
       handles = await repository.verifiedHandles();
@@ -138,6 +144,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen>
     });
     _syncTimer?.cancel();
     _ladderTimer?.cancel();
+    _midnightTimer?.cancel();
     try {
       final repository = ref.read(todayRepositoryProvider);
       if (requestSync) await repository.requestSync(handle.id);
@@ -148,6 +155,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen>
         syncError = loaded.lastError;
         syncState = _initialSyncState(loaded);
       });
+      _scheduleLocalMidnight(handle.id, loaded.nextLocalMidnight);
       if (loaded.syncQueued) _startSyncPolling(handle.id);
       if (loaded.ladder.isEmpty) {
         await repository.requestLadder(handle.id);
@@ -171,8 +179,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen>
     if (value.lastError != null) return SyncUiState.error;
     final lastSyncedAt = value.lastSyncedAt;
     if (lastSyncedAt != null &&
-        _now.difference(lastSyncedAt) <
-            const Duration(minutes: 15)) {
+        _now.difference(lastSyncedAt) < const Duration(minutes: 15)) {
       return SyncUiState.syncedRecently;
     }
     return SyncUiState.idle;
@@ -193,10 +200,12 @@ class _TodayScreenState extends ConsumerState<TodayScreen>
     _syncStartedAt = _now;
     try {
       await ref.read(todayRepositoryProvider).requestSync(handle.id);
-      final status = await ref.read(todayRepositoryProvider).getSyncStatus(handle.id);
+      final status = await ref
+          .read(todayRepositoryProvider)
+          .getSyncStatus(handle.id);
       _updateSyncStatus(status);
-      if (syncState == SyncUiState.queued ||
-          syncState == SyncUiState.running) {
+      if (status['queued'] != true) await _reloadSnapshot(handle.id);
+      if (syncState == SyncUiState.queued || syncState == SyncUiState.running) {
         _startSyncPolling(handle.id);
       }
     } catch (exception) {
@@ -222,22 +231,21 @@ class _TodayScreenState extends ConsumerState<TodayScreen>
     if (_pollingSync) return;
     _pollingSync = true;
     try {
-      final status =
-          await ref.read(todayRepositoryProvider).getSyncStatus(handleId);
+      final status = await ref
+          .read(todayRepositoryProvider)
+          .getSyncStatus(handleId);
       if (!mounted) return;
       _updateSyncStatus(status);
+      if (status['queued'] != true) await _reloadSnapshot(handleId);
       final startedAt = _syncStartedAt ?? _now;
       if (syncState == SyncUiState.done ||
           syncState == SyncUiState.syncedRecently ||
           syncState == SyncUiState.error ||
           _now.difference(startedAt) >= const Duration(minutes: 5)) {
         _syncTimer?.cancel();
-        if (syncState != SyncUiState.done &&
-            syncState != SyncUiState.error) {
+        if (syncState != SyncUiState.done && syncState != SyncUiState.error) {
           setState(() => syncState = SyncUiState.workerNotRun);
         }
-      } else if (status['queued'] != true) {
-        await _reloadSnapshot(handleId);
       }
     } catch (exception) {
       if (mounted) {
@@ -272,16 +280,20 @@ class _TodayScreenState extends ConsumerState<TodayScreen>
           lastSyncedAt.isAfter(startedAt)) {
         syncState = SyncUiState.done;
       } else if (lastSyncedAt != null &&
-          _now.difference(lastSyncedAt) <
-              const Duration(minutes: 15)) {
+          _now.difference(lastSyncedAt) < const Duration(minutes: 15)) {
         syncState = SyncUiState.syncedRecently;
       }
       final current = snapshot;
       if (current != null) {
         snapshot = TodaySnapshot(
           localDate: current.localDate,
+          timeZone: current.timeZone,
           solvedToday: current.solvedToday,
           streak: current.streak,
+          streakLongest: current.streakLongest,
+          ladderSolved: current.ladderSolved,
+          ladderTotal: current.ladderTotal,
+          nextLocalMidnight: current.nextLocalMidnight,
           lastSyncedAt: lastSyncedAt,
           lastError: lastError,
           syncQueued: queued,
@@ -299,7 +311,64 @@ class _TodayScreenState extends ConsumerState<TodayScreen>
   Future<void> _reloadSnapshot(String handleId) async {
     final loaded = await ref.read(todayRepositoryProvider).load(handleId);
     if (!mounted) return;
-    setState(() => snapshot = loaded);
+    setState(() {
+      snapshot = loaded;
+      syncError = loaded.lastError;
+    });
+    _scheduleLocalMidnight(handleId, loaded.nextLocalMidnight);
+  }
+
+  Future<void> _refreshToday() async {
+    final handle = selectedHandle;
+    if (handle == null) return;
+    try {
+      await _reloadSnapshot(handle.id);
+      if (snapshot?.ladder.isEmpty == true) {
+        await ref.read(todayRepositoryProvider).requestLadder(handle.id);
+        if (mounted) {
+          setState(() {
+            ladderGenerating = true;
+            ladderTimedOut = false;
+          });
+          _startLadderPolling(handle.id);
+        }
+      }
+    } catch (exception) {
+      if (mounted) {
+        setState(() => error = 'COULD NOT REFRESH TODAY: $exception');
+      }
+    }
+  }
+
+  void _scheduleLocalMidnight(String handleId, DateTime? nextMidnight) {
+    _midnightTimer?.cancel();
+    if (nextMidnight == null) return;
+    final remaining = nextMidnight.difference(_now);
+    _midnightTimer = Timer(
+      remaining.isNegative ? const Duration(seconds: 1) : remaining,
+      () => unawaited(_onLocalMidnight(handleId)),
+    );
+  }
+
+  Future<void> _onLocalMidnight(String handleId) async {
+    if (!mounted || selectedHandle?.id != handleId) return;
+    try {
+      final repository = ref.read(todayRepositoryProvider);
+      await repository.requestLadder(handleId);
+      final loaded = await repository.load(handleId);
+      if (!mounted || selectedHandle?.id != handleId) return;
+      setState(() {
+        snapshot = loaded;
+        ladderGenerating = loaded.ladder.isEmpty;
+        ladderTimedOut = false;
+      });
+      _scheduleLocalMidnight(handleId, loaded.nextLocalMidnight);
+      if (loaded.ladder.isEmpty) _startLadderPolling(handleId);
+    } catch (exception) {
+      if (mounted) {
+        setState(() => error = 'COULD NOT REFRESH TODAY: $exception');
+      }
+    }
   }
 
   void _startLadderPolling(String handleId) {
@@ -362,14 +431,14 @@ class _TodayScreenState extends ConsumerState<TodayScreen>
   }
 
   String _syncLabel() => switch (syncState) {
-        SyncUiState.syncedRecently => 'SYNCED RECENTLY',
-        SyncUiState.queued => 'QUEUED',
-        SyncUiState.running => 'RUNNING',
-        SyncUiState.done => 'DONE',
-        SyncUiState.error => 'ERROR${syncError == null ? '' : ': $syncError'}',
-        SyncUiState.workerNotRun => 'WORKER HAS NOT RUN YET',
-        SyncUiState.idle => 'SYNC NOW',
-      };
+    SyncUiState.syncedRecently => 'SYNCED RECENTLY',
+    SyncUiState.queued => 'QUEUED',
+    SyncUiState.running => 'RUNNING',
+    SyncUiState.done => 'DONE',
+    SyncUiState.error => 'ERROR${syncError == null ? '' : ': $syncError'}',
+    SyncUiState.workerNotRun => 'WORKER HAS NOT RUN YET',
+    SyncUiState.idle => 'SYNC NOW',
+  };
 
   String _lastSyncLabel(DateTime? value) {
     if (value == null) return 'LAST SYNC: NEVER';
@@ -383,15 +452,24 @@ class _TodayScreenState extends ConsumerState<TodayScreen>
   @override
   Widget build(BuildContext context) {
     if (loading) {
-      return ListView(
-        padding: const EdgeInsets.all(24),
-        children: const [
-          Text('TODAY'),
-          SizedBox(height: 16),
-          AppCard(child: SizedBox(height: 72, child: Center(child: Text('LOADING')))),
-          SizedBox(height: 12),
-          AppCard(child: SizedBox(height: 160)),
-        ],
+      return RefreshIndicator(
+        onRefresh: _refreshToday,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(24),
+          children: const [
+            Text('TODAY'),
+            SizedBox(height: 16),
+            AppCard(
+              child: SizedBox(
+                height: 72,
+                child: Center(child: Text('LOADING')),
+              ),
+            ),
+            SizedBox(height: 12),
+            AppCard(child: SizedBox(height: 160)),
+          ],
+        ),
       );
     }
     if (error != null) {
@@ -417,130 +495,149 @@ class _TodayScreenState extends ConsumerState<TodayScreen>
         .map((row) => row.slot)
         .toList();
     final firstPendingSlot = pendingSlots.isEmpty ? null : pendingSlots.first;
-    final stale = data.lastSyncedAt != null &&
-        _now.difference(data.lastSyncedAt!) >
-            const Duration(hours: 6);
+    final stale =
+        data.lastSyncedAt != null &&
+        _now.difference(data.lastSyncedAt!) > const Duration(hours: 6);
 
-    return ListView(
-      padding: const EdgeInsets.all(24),
-      children: [
-        Text('TODAY', style: Theme.of(context).textTheme.headlineLarge),
-        if (handles.length > 1) ...[
-          const SizedBox(height: 12),
-          DropdownButton<String>(
-            value: selectedHandle!.id,
-            isExpanded: true,
-            dropdownColor: AppColors.surface,
-            items: handles
-                .map(
-                  (handle) => DropdownMenuItem(
-                    value: handle.id,
-                    child: Text('${handle.platform.toUpperCase()} · ${handle.handle}'),
-                  ),
-                )
-                .toList(),
-            onChanged: (id) {
-              final matches = handles.where((item) => item.id == id);
-              if (matches.isNotEmpty) unawaited(_selectHandle(matches.first));
-            },
-          ),
-        ],
-        const SizedBox(height: 16),
-        AppCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  AppChip(label: 'STREAK ${data.streak}', active: true),
-                  Text(
-                    'SOLVED TODAY: ${data.solvedToday}',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Text(_lastSyncLabel(data.lastSyncedAt)),
-              if (stale) ...[
-                const SizedBox(height: 8),
-                const AppChip(label: 'STALE · DATA OLDER THAN 6H'),
-              ],
-              const SizedBox(height: 12),
-              AppButton(
-                label: syncState == SyncUiState.idle ||
-                        syncState == SyncUiState.done ||
-                        syncState == SyncUiState.error ||
-                        syncState == SyncUiState.workerNotRun
-                    ? 'SYNC NOW'
-                    : _syncLabel(),
-                onPressed: syncState == SyncUiState.syncedRecently ||
-                        syncState == SyncUiState.queued ||
-                        syncState == SyncUiState.running
-                    ? null
-                    : _requestSync,
-              ),
-              const SizedBox(height: 6),
-              Semantics(
-                liveRegion: true,
-                child: Text(
-                  _syncLabel(),
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: syncState == SyncUiState.error
-                            ? AppColors.wa
-                            : AppColors.fog,
+    return RefreshIndicator(
+      onRefresh: _refreshToday,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(24),
+        children: [
+          Text('TODAY', style: Theme.of(context).textTheme.headlineLarge),
+          if (handles.length > 1) ...[
+            const SizedBox(height: 12),
+            DropdownButton<String>(
+              value: selectedHandle!.id,
+              isExpanded: true,
+              dropdownColor: AppColors.surface,
+              items: handles
+                  .map(
+                    (handle) => DropdownMenuItem(
+                      value: handle.id,
+                      child: Text(
+                        '${handle.platform.toUpperCase()} · ${handle.handle}',
                       ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        if (data.ladderMode == 'eased') ...[
-          const SizedBox(height: 12),
-          const AppCard(child: Text('RECALIBRATED −100 FOR 48H')),
-        ],
-        const SizedBox(height: 24),
-        Text('DAILY LADDER', style: Theme.of(context).textTheme.headlineSmall),
-        const SizedBox(height: 12),
-        if (data.ladder.isEmpty && ladderGenerating)
-          const AppCard(child: Text('GENERATING TODAY’S LADDER'))
-        else if (data.ladder.isEmpty && ladderTimedOut)
+                    ),
+                  )
+                  .toList(),
+              onChanged: (id) {
+                final matches = handles.where((item) => item.id == id);
+                if (matches.isNotEmpty) unawaited(_selectHandle(matches.first));
+              },
+            ),
+          ],
+          const SizedBox(height: 16),
           AppCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('WORKER HAS NOT RUN YET'),
-                const SizedBox(height: 8),
-                AppButton(label: 'RETRY GENERATION', onPressed: _retryLadder),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    AppChip(label: 'STREAK ${data.streak}', active: true),
+                    AppChip(
+                      label: 'LADDER ${data.ladderSolved}/${data.ladderTotal}',
+                    ),
+                    Text(
+                      'SOLVED TODAY: ${data.solvedToday}',
+                      style: Theme.of(context).textTheme.headlineSmall,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text(_lastSyncLabel(data.lastSyncedAt)),
+                if (stale) ...[
+                  const SizedBox(height: 8),
+                  const AppChip(label: 'STALE · DATA OLDER THAN 6H'),
+                ],
+                const SizedBox(height: 12),
+                AppButton(
+                  label:
+                      syncState == SyncUiState.idle ||
+                          syncState == SyncUiState.done ||
+                          syncState == SyncUiState.error ||
+                          syncState == SyncUiState.workerNotRun
+                      ? 'SYNC NOW'
+                      : _syncLabel(),
+                  onPressed:
+                      syncState == SyncUiState.syncedRecently ||
+                          syncState == SyncUiState.queued ||
+                          syncState == SyncUiState.running
+                      ? null
+                      : _requestSync,
+                ),
+                const SizedBox(height: 6),
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    _syncLabel(),
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: syncState == SyncUiState.error
+                          ? AppColors.wa
+                          : AppColors.fog,
+                    ),
+                  ),
+                ),
               ],
             ),
-          )
-        else if (data.ladder.isEmpty)
-          const AppCard(child: Text('NO LADDER DATA'))
-        else
-          ...data.ladder.map(
-            (row) => Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: TodayLadderCard(
-                row: row,
-                primary: row.slot == firstPendingSlot,
+          ),
+          if (data.ladderMode == 'eased') ...[
+            const SizedBox(height: 12),
+            const AppCard(child: Text('RECALIBRATED −100 FOR 48H')),
+          ],
+          const SizedBox(height: 24),
+          Text(
+            'DAILY LADDER',
+            style: Theme.of(context).textTheme.headlineSmall,
+          ),
+          const SizedBox(height: 12),
+          if (data.ladder.isEmpty && ladderGenerating)
+            const AppCard(child: Text('GENERATING TODAY’S LADDER'))
+          else if (data.ladder.isEmpty && ladderTimedOut)
+            AppCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('WORKER HAS NOT RUN YET'),
+                  const SizedBox(height: 8),
+                  AppButton(label: 'RETRY GENERATION', onPressed: _retryLadder),
+                ],
+              ),
+            )
+          else if (data.ladder.isEmpty)
+            const AppCard(child: Text('NO LADDER DATA'))
+          else
+            ...data.ladder.map(
+              (row) => Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: TodayLadderCard(
+                  row: row,
+                  primary: row.slot == firstPendingSlot,
+                  onCheckNow: row.status == 'pending' ? _requestSync : null,
+                ),
               ),
             ),
+          if (data.ladder.length == 3 && data.ladderSolved == 3) ...[
+            const SizedBox(height: 4),
+            const AppCard(child: Text('LADDER COMPLETE')),
+          ],
+          const SizedBox(height: 12),
+          TodayWeaknessRadar(
+            scores: data.tagScores,
+            onTagTap: (tag) => _showTagDetails(context, tag),
           ),
-        const SizedBox(height: 12),
-        TodayWeaknessRadar(
-          scores: data.tagScores,
-          onTagTap: (tag) => _showTagDetails(context, tag),
-        ),
-        const SizedBox(height: 12),
-        _UnexploredTags(tags: data.unexploredTags),
-        const SizedBox(height: 12),
-        _VerdictBreakdown(scores: data.tagScores),
-        const SizedBox(height: 12),
-        _TimeToAcChart(seconds: data.timeToAcSeconds),
-      ],
+          const SizedBox(height: 12),
+          _UnexploredTags(tags: data.unexploredTags),
+          const SizedBox(height: 12),
+          _VerdictBreakdown(scores: data.tagScores),
+          const SizedBox(height: 12),
+          _TimeToAcChart(seconds: data.timeToAcSeconds),
+        ],
+      ),
     );
   }
 
@@ -554,10 +651,17 @@ class _TodayScreenState extends ConsumerState<TodayScreen>
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(tag.tag.toUpperCase(), style: Theme.of(context).textTheme.headlineLarge),
+            Text(
+              tag.tag.toUpperCase(),
+              style: Theme.of(context).textTheme.headlineLarge,
+            ),
             const SizedBox(height: 12),
-            Text('ATTEMPTS ${tag.attempts} · AC ${(100 * (tag.acRate ?? 0)).round()}%'),
-            Text('WA ${tag.wa} · TLE ${tag.tle} · MLE ${tag.mle} · RE ${tag.re}'),
+            Text(
+              'ATTEMPTS ${tag.attempts} · AC ${(100 * (tag.acRate ?? 0)).round()}%',
+            ),
+            Text(
+              'WA ${tag.wa} · TLE ${tag.tle} · MLE ${tag.mle} · RE ${tag.re}',
+            ),
           ],
         ),
       ),
@@ -581,9 +685,14 @@ class _LockedToday extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('VERIFY A HANDLE', style: Theme.of(context).textTheme.headlineSmall),
+                Text(
+                  'VERIFY A HANDLE',
+                  style: Theme.of(context).textTheme.headlineSmall,
+                ),
                 const SizedBox(height: 8),
-                const Text('VERIFY A HANDLE TO UNLOCK YOUR DAILY LADDER AND ANALYTICS.'),
+                const Text(
+                  'VERIFY A HANDLE TO UNLOCK YOUR DAILY LADDER AND ANALYTICS.',
+                ),
                 const SizedBox(height: 16),
                 AppButton(
                   label: 'VERIFY A HANDLE',
@@ -640,11 +749,13 @@ class TodayLadderCard extends StatelessWidget {
     required this.row,
     required this.primary,
     this.onOpen,
+    this.onCheckNow,
   });
 
   final TodayLadderRow row;
   final bool primary;
   final VoidCallback? onOpen;
+  final Future<void> Function()? onCheckNow;
 
   @override
   Widget build(BuildContext context) {
@@ -667,15 +778,16 @@ class TodayLadderCard extends StatelessWidget {
               Expanded(child: Text('SLOT ${row.slot} · $slotName')),
               AppBadge(
                 label: row.status == 'solved' ? 'AC' : row.status.toUpperCase(),
-                color: row.status == 'solved'
-                    ? AppColors.aqua
-                    : AppColors.fog,
+                color: row.status == 'solved' ? AppColors.aqua : AppColors.fog,
               ),
             ],
           ),
           const SizedBox(height: 12),
           if (row.status == 'unavailable' || problemKey == null)
-            Text('NO MATCH TODAY', style: Theme.of(context).textTheme.headlineSmall)
+            Text(
+              'NO MATCH TODAY',
+              style: Theme.of(context).textTheme.headlineSmall,
+            )
           else ...[
             Text(
               '${row.problemIndex ?? problemKey} · ${row.rating == null ? 'RATING -' : 'RATING ${row.rating}'}',
@@ -692,8 +804,7 @@ class TodayLadderCard extends StatelessWidget {
               children: [
                 if (row.targetTag != null)
                   AppChip(label: row.targetTag!.toUpperCase(), active: true),
-                if (row.tag2 != null)
-                  AppChip(label: row.tag2!.toUpperCase()),
+                if (row.tag2 != null) AppChip(label: row.tag2!.toUpperCase()),
               ],
             ),
             if (row.justification != null) ...[
@@ -703,6 +814,21 @@ class TodayLadderCard extends StatelessWidget {
               Text(
                 row.justificationSource == 'ai' ? 'AI' : 'TPL',
                 style: Theme.of(context).textTheme.labelSmall,
+              ),
+            ],
+            if (row.status == 'solved' && row.solvedAtLocal != null) ...[
+              const SizedBox(height: 6),
+              Text('SOLVED AT ${row.solvedAtLocal}'),
+            ],
+            if (row.status == 'pending' && onCheckNow != null) ...[
+              const SizedBox(height: 8),
+              OutlinedButton(
+                onPressed: () => unawaited(onCheckNow!()),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.aqua,
+                  side: const BorderSide(color: AppColors.aqua),
+                ),
+                child: const Text('I SOLVED IT, CHECK NOW'),
               ),
             ],
             const SizedBox(height: 12),
@@ -758,21 +884,20 @@ class TodayLadderCard extends StatelessWidget {
 }
 
 class TodayWeaknessRadar extends StatelessWidget {
-  const TodayWeaknessRadar({
-    super.key,
-    required this.scores,
-    this.onTagTap,
-  });
+  const TodayWeaknessRadar({super.key, required this.scores, this.onTagTap});
 
   final List<TodayTagScore> scores;
   final ValueChanged<TodayTagScore>? onTagTap;
 
   @override
   Widget build(BuildContext context) {
-    final scored = scores
-        .where((score) => score.status == 'scored' && score.weakness != null)
-        .toList()
-      ..sort((a, b) => b.weakness!.compareTo(a.weakness!));
+    final scored =
+        scores
+            .where(
+              (score) => score.status == 'scored' && score.weakness != null,
+            )
+            .toList()
+          ..sort((a, b) => b.weakness!.compareTo(a.weakness!));
     if (scored.length < 3) {
       return AppCard(
         child: Semantics(
@@ -790,10 +915,14 @@ class TodayWeaknessRadar extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('WEAKNESS RADAR', style: Theme.of(context).textTheme.headlineSmall),
+          Text(
+            'WEAKNESS RADAR',
+            style: Theme.of(context).textTheme.headlineSmall,
+          ),
           const SizedBox(height: 8),
           Semantics(
-            label: 'Weakness radar. ${axes.map((item) => '${item.tag} mastery ${(100 - item.weakness!).round()}').join(', ')}',
+            label:
+                'Weakness radar. ${axes.map((item) => '${item.tag} mastery ${(100 - item.weakness!).round()}').join(', ')}',
             child: SizedBox(
               height: 280,
               child: RadarChart(
@@ -801,9 +930,13 @@ class TodayWeaknessRadar extends StatelessWidget {
                   dataSets: [
                     RadarDataSet(
                       dataEntries: axes
-                          .map((item) => RadarEntry(
-                                value: (100 - item.weakness!).clamp(0, 100).toDouble(),
-                              ))
+                          .map(
+                            (item) => RadarEntry(
+                              value: (100 - item.weakness!)
+                                  .clamp(0, 100)
+                                  .toDouble(),
+                            ),
+                          )
                           .toList(),
                       fillColor: AppColors.aquaFill,
                       borderColor: AppColors.aqua,
@@ -813,16 +946,19 @@ class TodayWeaknessRadar extends StatelessWidget {
                   ],
                   tickCount: 3,
                   radarBorderData: const BorderSide(color: AppColors.fog),
-                  tickBorderData: BorderSide(color: AppColors.fog.withValues(alpha: 0.4)),
-                  gridBorderData: BorderSide(color: AppColors.fog.withValues(alpha: 0.4)),
-                  titleTextStyle: Theme.of(context).textTheme.labelSmall,
-                  getTitle: (index, angle) => RadarChartTitle(
-                    text: axes[index].tag,
-                    angle: angle,
+                  tickBorderData: BorderSide(
+                    color: AppColors.fog.withValues(alpha: 0.4),
                   ),
+                  gridBorderData: BorderSide(
+                    color: AppColors.fog.withValues(alpha: 0.4),
+                  ),
+                  titleTextStyle: Theme.of(context).textTheme.labelSmall,
+                  getTitle: (index, angle) =>
+                      RadarChartTitle(text: axes[index].tag, angle: angle),
                   radarTouchData: RadarTouchData(
                     touchCallback: (event, response) {
-                      final index = response?.touchedSpot?.touchedRadarEntryIndex;
+                      final index =
+                          response?.touchedSpot?.touchedRadarEntryIndex;
                       if (event is FlTapUpEvent &&
                           index != null &&
                           index >= 0 &&
@@ -904,7 +1040,11 @@ class _DashedBorderPainter extends CustomPainter {
     const dash = 4.0;
     const gap = 3.0;
     for (var x = 0.0; x < size.width; x += dash + gap) {
-      canvas.drawLine(Offset(x, 0), Offset(math.min(x + dash, size.width), 0), paint);
+      canvas.drawLine(
+        Offset(x, 0),
+        Offset(math.min(x + dash, size.width), 0),
+        paint,
+      );
       canvas.drawLine(
         Offset(x, size.height),
         Offset(math.min(x + dash, size.width), size.height),
@@ -912,7 +1052,11 @@ class _DashedBorderPainter extends CustomPainter {
       );
     }
     for (var y = 0.0; y < size.height; y += dash + gap) {
-      canvas.drawLine(Offset(0, y), Offset(0, math.min(y + dash, size.height)), paint);
+      canvas.drawLine(
+        Offset(0, y),
+        Offset(0, math.min(y + dash, size.height)),
+        paint,
+      );
       canvas.drawLine(
         Offset(size.width, y),
         Offset(size.width, math.min(y + dash, size.height)),
@@ -931,16 +1075,17 @@ class _VerdictBreakdown extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final weak = scores
-        .where((score) => score.status == 'scored')
-        .toList()
+    final weak = scores.where((score) => score.status == 'scored').toList()
       ..sort((a, b) => (b.weakness ?? 0).compareTo(a.weakness ?? 0));
     final top = weak.take(5).toList();
     return AppCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('VERDICT BREAKDOWN', style: Theme.of(context).textTheme.headlineSmall),
+          Text(
+            'VERDICT BREAKDOWN',
+            style: Theme.of(context).textTheme.headlineSmall,
+          ),
           const SizedBox(height: 8),
           if (top.isEmpty)
             const Text('NO SCORED TAGS')
@@ -951,7 +1096,8 @@ class _VerdictBreakdown extends StatelessWidget {
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Semantics(
-                  label: '${score.tag}: WA ${score.wa}, TLE ${score.tle}, MLE and RE ${score.mle + score.re}',
+                  label:
+                      '${score.tag}: WA ${score.wa}, TLE ${score.tle}, MLE and RE ${score.mle + score.re}',
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -963,29 +1109,43 @@ class _VerdictBreakdown extends StatelessWidget {
                           height: 12,
                           child: Row(
                             children: total == 0
-                                ? [const Expanded(child: ColoredBox(color: AppColors.border))]
+                                ? [
+                                    const Expanded(
+                                      child: ColoredBox(
+                                        color: AppColors.border,
+                                      ),
+                                    ),
+                                  ]
                                 : [
                                     if (score.wa > 0)
                                       Expanded(
                                         flex: score.wa,
-                                        child: const ColoredBox(color: AppColors.wa),
+                                        child: const ColoredBox(
+                                          color: AppColors.wa,
+                                        ),
                                       ),
                                     if (score.tle > 0)
                                       Expanded(
                                         flex: score.tle,
-                                        child: const ColoredBox(color: AppColors.tle),
+                                        child: const ColoredBox(
+                                          color: AppColors.tle,
+                                        ),
                                       ),
                                     if (score.mle + score.re > 0)
                                       Expanded(
                                         flex: score.mle + score.re,
-                                        child: const ColoredBox(color: AppColors.mleRe),
+                                        child: const ColoredBox(
+                                          color: AppColors.mleRe,
+                                        ),
                                       ),
                                   ],
                           ),
                         ),
                       ),
                       const SizedBox(height: 4),
-                      Text('WA ${score.wa} · TLE ${score.tle} · MLE/RE ${score.mle + score.re}'),
+                      Text(
+                        'WA ${score.wa} · TLE ${score.tle} · MLE/RE ${score.mle + score.re}',
+                      ),
                     ],
                   ),
                 ),
@@ -1021,9 +1181,9 @@ class _TimeToAcChart extends StatelessWidget {
     final median = sorted.isEmpty
         ? null
         : sorted.length.isOdd
-            ? sorted[sorted.length ~/ 2]
-            : ((sorted[sorted.length ~/ 2 - 1] + sorted[sorted.length ~/ 2]) / 2)
-                .round();
+        ? sorted[sorted.length ~/ 2]
+        : ((sorted[sorted.length ~/ 2 - 1] + sorted[sorted.length ~/ 2]) / 2)
+              .round();
     final maxValue = buckets
         .fold<int>(0, (maximum, value) => maximum > value ? maximum : value)
         .toDouble();
@@ -1034,10 +1194,13 @@ class _TimeToAcChart extends StatelessWidget {
         children: [
           Text('TIME TO AC', style: Theme.of(context).textTheme.headlineSmall),
           const SizedBox(height: 4),
-          Text(median == null ? 'MEDIAN —' : 'MEDIAN ${_formatDuration(median)}'),
+          Text(
+            median == null ? 'MEDIAN —' : 'MEDIAN ${_formatDuration(median)}',
+          ),
           const SizedBox(height: 8),
           Semantics(
-            label: 'Time to AC histogram: ${_labels.asMap().entries.map((entry) => '${entry.value} ${buckets[entry.key]}').join(', ')}',
+            label:
+                'Time to AC histogram: ${_labels.asMap().entries.map((entry) => '${entry.value} ${buckets[entry.key]}').join(', ')}',
             child: SizedBox(
               height: 220,
               child: seconds.isEmpty

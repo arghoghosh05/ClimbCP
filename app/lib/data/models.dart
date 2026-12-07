@@ -51,12 +51,16 @@ class LookupResult {
     rating: json['rating'] as int?,
     maxRating: json['maxRating'] as int?,
     solvedCount: json['solvedCount'] as int?,
-    tagDistribution: (json['tagDistribution'] as List<dynamic>?)
-        ?.map((item) => Map<String, dynamic>.from(item as Map))
-        .toList() ?? const [],
-    ratingHistory: (json['ratingHistory'] as List<dynamic>?)
-        ?.map((item) => Map<String, dynamic>.from(item as Map))
-        .toList() ?? const [],
+    tagDistribution:
+        (json['tagDistribution'] as List<dynamic>?)
+            ?.map((item) => Map<String, dynamic>.from(item as Map))
+            .toList() ??
+        const [],
+    ratingHistory:
+        (json['ratingHistory'] as List<dynamic>?)
+            ?.map((item) => Map<String, dynamic>.from(item as Map))
+            .toList() ??
+        const [],
     cached: json['cached'] == true,
     age: json['age'] as int? ?? 0,
     retryAfterS: json['retry_after_s'] as int?,
@@ -75,6 +79,7 @@ class TodayLadderRow {
     required this.tag2,
     required this.justification,
     required this.justificationSource,
+    this.solvedAtLocal,
   });
 
   final int slot;
@@ -87,6 +92,7 @@ class TodayLadderRow {
   final String? tag2;
   final String? justification;
   final String? justificationSource;
+  final String? solvedAtLocal;
 }
 
 class TodayTagScore {
@@ -120,8 +126,13 @@ class TodayTagScore {
 class TodaySnapshot {
   const TodaySnapshot({
     required this.localDate,
+    required this.timeZone,
     required this.solvedToday,
     required this.streak,
+    required this.streakLongest,
+    required this.ladderSolved,
+    required this.ladderTotal,
+    required this.nextLocalMidnight,
     required this.lastSyncedAt,
     required this.lastError,
     required this.syncQueued,
@@ -134,8 +145,13 @@ class TodaySnapshot {
   });
 
   final String localDate;
+  final String timeZone;
   final int solvedToday;
   final int streak;
+  final int streakLongest;
+  final int ladderSolved;
+  final int ladderTotal;
+  final DateTime? nextLocalMidnight;
   final DateTime? lastSyncedAt;
   final String? lastError;
   final bool syncQueued;
