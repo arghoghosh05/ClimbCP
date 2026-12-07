@@ -19,7 +19,8 @@ class StatsScreen extends ConsumerStatefulWidget {
   ConsumerState<StatsScreen> createState() => _StatsScreenState();
 }
 
-class _StatsScreenState extends ConsumerState<StatsScreen> with WidgetsBindingObserver {
+class _StatsScreenState extends ConsumerState<StatsScreen>
+    with WidgetsBindingObserver {
   bool loading = true;
   String? error;
   List<HandleRow> handles = [];
@@ -50,7 +51,10 @@ class _StatsScreenState extends ConsumerState<StatsScreen> with WidgetsBindingOb
   }
 
   Future<void> load() async {
-    setState(() { loading = true; error = null; });
+    setState(() {
+      loading = true;
+      error = null;
+    });
     try {
       final handleRepo = ref.read(handleRepositoryProvider);
       handles = await handleRepo.listHandles();
@@ -59,11 +63,31 @@ class _StatsScreenState extends ConsumerState<StatsScreen> with WidgetsBindingOb
           await handleRepo.requestSync(handle.id);
           final solves = await Supabase.instance.client
               .from('solves')
-              .select('problem_key')
+              .select('problem_key, first_ac_at')
               .eq('handle_id', handle.id);
-          solvedKeys[handle.id] = (solves as List<dynamic>)
-              .map((row) => (row as Map)['problem_key'] as String)
+          final solveRows = (solves as List<dynamic>)
+              .cast<Map<String, dynamic>>();
+          final solvedProblemKeys = solveRows
+              .where((row) => row['first_ac_at'] != null)
+              .map((row) => row['problem_key'] as String)
+              .toSet()
               .toList();
+          final problemRows = solvedProblemKeys.isEmpty
+              ? <dynamic>[]
+              : await Supabase.instance.client
+                    .from('problems')
+                    .select('problem_key, canonical_key')
+                    .eq('platform', handle.platform)
+                    .inFilter('problem_key', solvedProblemKeys);
+          final canonicalKeysByProblem = <String, String>{
+            for (final row in problemRows)
+              (row as Map<String, dynamic>)['problem_key'] as String:
+                  row['canonical_key'] as String,
+          };
+          solvedKeys[handle.id] = solvedCanonicalKeys(
+            solveRows,
+            canonicalKeysByProblem,
+          );
           final streakRow = await Supabase.instance.client
               .from('streaks')
               .select('current')
@@ -72,7 +96,9 @@ class _StatsScreenState extends ConsumerState<StatsScreen> with WidgetsBindingOb
           if (streakRow != null) streak = streakRow['current'] as int;
           syncStatuses[handle.id] = await handleRepo.getSyncStatus(handle.id);
         }
-        final lookup = await ref.read(lookupRepositoryProvider).lookup(handle.handle);
+        final lookup = await ref
+            .read(lookupRepositoryProvider)
+            .lookup(handle.handle);
         lookupValues[handle.id] = lookup;
       }
     } catch (_) {
@@ -118,11 +144,16 @@ class _StatsScreenState extends ConsumerState<StatsScreen> with WidgetsBindingOb
     }
 
     final platformKeys = handles.map((handle) {
-      if (handle.status == 'verified') return solvedKeys[handle.id] ?? <String>[];
+      if (handle.status == 'verified') {
+        return solvedKeys[handle.id] ?? <String>[];
+      }
       final lookup = lookupValues[handle.id];
       return lookup?.solvedCount == null
           ? <String>[]
-          : List<String>.generate(lookup!.solvedCount!, (index) => '${handle.handle}:$index');
+          : List<String>.generate(
+              lookup!.solvedCount!,
+              (index) => '${handle.handle}:$index',
+            );
     }).toList();
     final totals = deduplicateSolvedTotals(platformKeys);
     final rawCount = totals.rawCount;
@@ -132,7 +163,10 @@ class _StatsScreenState extends ConsumerState<StatsScreen> with WidgetsBindingOb
       final raw = status['last_synced_at'] as String?;
       if (raw == null) continue;
       final synced = DateTime.tryParse(raw);
-      if (synced != null && DateTime.now().difference(synced) > const Duration(hours: 6)) stale = true;
+      if (synced != null &&
+          DateTime.now().difference(synced) > const Duration(hours: 6)) {
+        stale = true;
+      }
     }
     final ratingValues = lookupValues.values
         .where((item) => item.rating != null)
@@ -142,8 +176,12 @@ class _StatsScreenState extends ConsumerState<StatsScreen> with WidgetsBindingOb
         .where((item) => item.maxRating != null)
         .map((item) => item.maxRating!)
         .toList();
-    final rating = ratingValues.isEmpty ? null : ratingValues.reduce((a, b) => a > b ? a : b);
-    final maxRating = maxValues.isEmpty ? null : maxValues.reduce((a, b) => a > b ? a : b);
+    final rating = ratingValues.isEmpty
+        ? null
+        : ratingValues.reduce((a, b) => a > b ? a : b);
+    final maxRating = maxValues.isEmpty
+        ? null
+        : maxValues.reduce((a, b) => a > b ? a : b);
 
     final allTags = <String, int>{};
     for (final lookup in lookupValues.values) {
@@ -162,7 +200,11 @@ class _StatsScreenState extends ConsumerState<StatsScreen> with WidgetsBindingOb
         Text('STATS', style: Theme.of(context).textTheme.headlineLarge),
         if (error != null) ...[
           const SizedBox(height: 8),
-          Text(error!, style: Theme.of(context).textTheme.labelSmall?.copyWith(color: AppColors.wa)),
+          Text(
+            error!,
+            style: Theme.of(context).textTheme.labelSmall
+                ?.copyWith(color: AppColors.wa),
+          ),
         ],
         if (stale) ...[
           const SizedBox(height: 8),
@@ -171,9 +213,19 @@ class _StatsScreenState extends ConsumerState<StatsScreen> with WidgetsBindingOb
         const SizedBox(height: 16),
         Row(
           children: [
-            Expanded(child: _Kpi(label: 'TOTAL SOLVED', value: '$dedupCount')),
-            Expanded(child: _Kpi(label: 'STREAK', value: '$streak')),
-            Expanded(child: _Kpi(label: 'RATING', value: '${rating ?? '-'}', caption: 'MAX ${maxRating ?? '-'}')),
+            Expanded(
+              child: _Kpi(label: 'TOTAL SOLVED', value: '$dedupCount'),
+            ),
+            Expanded(
+              child: _Kpi(label: 'STREAK', value: '$streak'),
+            ),
+            Expanded(
+              child: _Kpi(
+                label: 'RATING',
+                value: '${rating ?? '-'}',
+                caption: 'MAX ${maxRating ?? '-'}',
+              ),
+            ),
           ],
         ),
         if (rawCount != dedupCount)
@@ -182,25 +234,27 @@ class _StatsScreenState extends ConsumerState<StatsScreen> with WidgetsBindingOb
             child: Text('RAW $rawCount · DEDUP $dedupCount'),
           ),
         const SizedBox(height: 16),
-        ...handles.map((handle) => AppCard(
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(handle.platform.toUpperCase()),
-                    Text(handle.handle),
-                  ],
+        ...handles.map(
+          (handle) => AppCard(
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(handle.platform.toUpperCase()),
+                      Text(handle.handle),
+                    ],
+                  ),
                 ),
-              ),
-              AppChip(
-                label: handle.status.toUpperCase(),
-                active: handle.status == 'verified',
-              ),
-            ],
+                AppChip(
+                  label: handle.status.toUpperCase(),
+                  active: handle.status == 'verified',
+                ),
+              ],
+            ),
           ),
-        )),
+        ),
         const SizedBox(height: 16),
         _RatingChart(lookups: lookupValues.values.toList()),
         const SizedBox(height: 16),
@@ -209,31 +263,52 @@ class _StatsScreenState extends ConsumerState<StatsScreen> with WidgetsBindingOb
             height: 260,
             child: top8.isEmpty
                 ? const Center(child: Text('NO TAG DATA'))
-                : BarChart(BarChartData(
-                    barGroups: top8.asMap().entries.map((entry) => BarChartGroupData(
-                      x: entry.key,
-                      barRods: [BarChartRodData(
-                        toY: entry.value.value.toDouble(),
-                        color: AppColors.aqua,
-                        width: 16,
-                      )],
-                    )).toList(),
-                    titlesData: FlTitlesData(
-                      topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-                      rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-                      leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-                      bottomTitles: AxisTitles(
-                        sideTitles: SideTitles(
-                          showTitles: true,
-                          getTitlesWidget: (value, meta) {
-                            final index = value.toInt();
-                            if (index < 0 || index >= top8.length) return const SizedBox();
-                            return Text(top8[index].key, style: Theme.of(context).textTheme.labelSmall);
-                          },
+                : BarChart(
+                    BarChartData(
+                      barGroups: top8
+                          .asMap()
+                          .entries
+                          .map(
+                            (entry) => BarChartGroupData(
+                              x: entry.key,
+                              barRods: [
+                                BarChartRodData(
+                                  toY: entry.value.value.toDouble(),
+                                  color: AppColors.aqua,
+                                  width: 16,
+                                ),
+                              ],
+                            ),
+                          )
+                          .toList(),
+                      titlesData: FlTitlesData(
+                        topTitles: const AxisTitles(
+                          sideTitles: SideTitles(showTitles: false),
+                        ),
+                        rightTitles: const AxisTitles(
+                          sideTitles: SideTitles(showTitles: false),
+                        ),
+                        leftTitles: const AxisTitles(
+                          sideTitles: SideTitles(showTitles: false),
+                        ),
+                        bottomTitles: AxisTitles(
+                          sideTitles: SideTitles(
+                            showTitles: true,
+                            getTitlesWidget: (value, meta) {
+                              final index = value.toInt();
+                              if (index < 0 || index >= top8.length) {
+                                return const SizedBox();
+                              }
+                              return Text(
+                                top8[index].key,
+                                style: Theme.of(context).textTheme.labelSmall,
+                              );
+                            },
+                          ),
                         ),
                       ),
                     ),
-                  )),
+                  ),
           ),
         ),
       ],
@@ -271,27 +346,38 @@ class _RatingChart extends StatelessWidget {
     final points = <FlSpot>[];
     for (final lookup in lookups) {
       for (var i = 0; i < lookup.ratingHistory.length; i++) {
-        points.add(FlSpot(points.length.toDouble(), (lookup.ratingHistory[i]['rating'] as num).toDouble()));
+        points.add(
+          FlSpot(
+            points.length.toDouble(),
+            (lookup.ratingHistory[i]['rating'] as num).toDouble(),
+          ),
+        );
       }
     }
     return AppCard(
       child: SizedBox(
         height: 220,
-        child: LineChart(LineChartData(
-          lineBarsData: [
-            LineChartBarData(
-              spots: points.isEmpty ? const [FlSpot(0, 0)] : points,
-              color: AppColors.aqua,
-              barWidth: 2,
-              dotData: const FlDotData(show: false),
-              belowBarData: BarAreaData(show: true, color: AppColors.aquaFill),
+        child: LineChart(
+          LineChartData(
+            lineBarsData: [
+              LineChartBarData(
+                spots: points.isEmpty ? const [FlSpot(0, 0)] : points,
+                color: AppColors.aqua,
+                barWidth: 2,
+                dotData: const FlDotData(show: false),
+                belowBarData: BarAreaData(
+                  show: true,
+                  color: AppColors.aquaFill,
+                ),
+              ),
+            ],
+            gridData: FlGridData(
+              show: true,
+              getDrawingHorizontalLine: (_) =>
+                  const FlLine(color: AppColors.fog, strokeWidth: 1),
             ),
-          ],
-          gridData: FlGridData(
-            show: true,
-            getDrawingHorizontalLine: (_) => const FlLine(color: AppColors.fog, strokeWidth: 1),
           ),
-        )),
+        ),
       ),
     );
   }

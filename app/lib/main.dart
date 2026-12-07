@@ -90,7 +90,7 @@ class ClimbCPApp extends StatelessWidget {
             child: child,
           ),
           routes: [
-            GoRoute(path: '/today', builder: (context, state) => const PlaceholderScreen(title: 'TODAY', locked: true)),
+            GoRoute(path: '/today', builder: (context, state) => const TodayGateScreen()),
             GoRoute(path: '/stats', builder: (context, state) => const StatsScreen()),
             GoRoute(path: '/lookup', builder: (context, state) => const LookupScreen()),
             GoRoute(

@@ -21,7 +21,6 @@ Deno.serve(async (request) => {
   if (!url || !serviceRoleKey) return json({ status: 'unavailable' }, 500);
 
   const supabase = createClient(url, serviceRoleKey, {
-    global: { headers: { Authorization: bearer } },
     auth: { persistSession: false },
   });
   const { data: auth, error: authError } = await supabase.auth.getUser(bearer.slice(7));
@@ -70,20 +69,20 @@ Deno.serve(async (request) => {
   }
   if (response.status === 503 || response.status === 429) return json({ status: 'error' });
   if (!response.ok) return json({ status: 'error' });
-  const body = await response.json() as {
+  const cfBody = await response.json() as {
     status: 'OK' | 'FAILED';
     result?: any[];
     comment?: string;
   };
-  if (body.status === 'FAILED') {
-    if (body.comment?.toLowerCase().includes('not found')) return json({ status: 'not_found' });
-    if (body.comment === 'Call limit exceeded') return json({ status: 'error' });
+  if (cfBody.status === 'FAILED') {
+    if (cfBody.comment?.toLowerCase().includes('not found')) return json({ status: 'not_found' });
+    if (cfBody.comment === 'Call limit exceeded') return json({ status: 'error' });
     return json({ status: 'error' });
   }
 
   let passed = false;
   if (challenge.method === 'profile_field') {
-    const profile = body.result?.[0];
+    const profile = cfBody.result?.[0];
     const haystacks = [profile?.firstName, profile?.lastName, profile?.organization]
       .filter((value): value is string => typeof value === 'string');
     const code = challenge.code.toLowerCase();
@@ -91,7 +90,7 @@ Deno.serve(async (request) => {
   } else {
     const createdAt = new Date(challenge.created_at).getTime();
     const expiresAt = new Date(challenge.expires_at).getTime();
-    passed = (body.result ?? []).some((submission) =>
+    passed = (cfBody.result ?? []).some((submission) =>
       submission.verdict === 'COMPILATION_ERROR'
       && `${submission.problem?.contestId}${submission.problem?.index}` === challenge.problem_key
       && submission.creationTimeSeconds * 1000 >= createdAt
@@ -104,7 +103,15 @@ Deno.serve(async (request) => {
       handle_id: handle.id,
       challenge_id: challenge.id,
     });
-    if (error) return json({ status: 'unavailable' }, 500);
+    if (error) {
+      console.error('claim_verified_handle failed', {
+        code: error.code,
+        message: error.message,
+        details: error.details,
+        hint: error.hint,
+      });
+      return json({ status: 'unavailable' }, 500);
+    }
     return json({ status: 'verified', data });
   }
 

@@ -35,4 +35,22 @@ void main() {
     ));
     await expectLater(find.byType(Scaffold), matchesGoldenFile('goldens/primitives.png'));
   });
+
+  testWidgets('button lays out in a row with unbounded width', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAppTheme(),
+      home: const Scaffold(
+        body: Row(
+          children: [
+            Text('HANDLES'),
+            AppButton(label: 'ADD HANDLE', onPressed: null),
+          ],
+        ),
+      ),
+    ));
+    expect(tester.takeException(), isNull);
+    final size = tester.getSize(find.byType(AppButton));
+    expect(size.width.isFinite, isTrue);
+    expect(size.height, 48);
+  });
 }

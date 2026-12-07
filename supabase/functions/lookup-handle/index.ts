@@ -61,7 +61,6 @@ Deno.serve(async (request) => {
   if (!url || !serviceRoleKey) return json({ status: 'unavailable' }, 500);
 
   const supabase = createClient(url, serviceRoleKey, {
-    global: { headers: { Authorization: authorization } },
     auth: { persistSession: false },
   });
   const { data: userData, error: userError } = await supabase.auth.getUser(

@@ -1,10 +1,17 @@
 class SolvedTotals {
-  const SolvedTotals({
-    required this.rawCount,
-    required this.deduplicatedCount,
-  });
+  const SolvedTotals({required this.rawCount, required this.deduplicatedCount});
   final int rawCount;
   final int deduplicatedCount;
+}
+
+List<String> solvedCanonicalKeys(
+  Iterable<Map<String, dynamic>> solveRows,
+  Map<String, String> canonicalKeysByProblem,
+) {
+  return solveRows.where((row) => row['first_ac_at'] != null).map((row) {
+    final problemKey = row['problem_key'] as String;
+    return canonicalKeysByProblem[problemKey] ?? problemKey;
+  }).toList();
 }
 
 SolvedTotals deduplicateSolvedTotals(List<List<String>> platformSolvedKeys) {
