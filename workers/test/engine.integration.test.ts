@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { runEngine, runLadder, type SyncContext } from '../src/sync/jobs.js';
+import { runEngine, runLadder, runStreak, type SyncContext } from '../src/sync/jobs.js';
 
 const supabaseUrl = process.env.SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -12,10 +12,10 @@ describe.skipIf(!integrationEnabled)('local Supabase engine and ladder integrati
   let context: SyncContext;
   let userId: string;
   let handleId: string;
+  let siblingHandleId: string;
   let handle: string;
   let contestIds: number[];
   let problemKeys: string[];
-  let slotOneProblemKey: string;
 
   beforeAll(async () => {
     if (!supabaseUrl || !serviceRoleKey) throw new Error('Supabase integration environment is missing');
@@ -30,6 +30,7 @@ describe.skipIf(!integrationEnabled)('local Supabase engine and ladder integrati
     if (userError) throw userError;
     userId = userResult.user.id;
     handleId = randomUUID();
+    siblingHandleId = randomUUID();
     handle = `Engine${randomUUID().replaceAll('-', '').slice(0, 12)}`;
     const contestBase = 2_000_000_000 + (Date.now() % 100_000_000);
     contestIds = [
@@ -62,6 +63,15 @@ describe.skipIf(!integrationEnabled)('local Supabase engine and ladder integrati
       verified_at: new Date().toISOString(),
     });
     if (handleError) throw handleError;
+    const { error: siblingHandleError } = await supabase.from('handles').insert({
+      id: siblingHandleId,
+      user_id: userId,
+      platform: 'codeforces',
+      handle: `${handle}Sib`,
+      status: 'verified',
+      verified_at: new Date().toISOString(),
+    });
+    if (siblingHandleError) throw siblingHandleError;
     const { error: statsError } = await supabase.from('public_handle_stats').upsert({
       platform: 'codeforces',
       handle_key: handle.toLowerCase(),
@@ -213,7 +223,7 @@ describe.skipIf(!integrationEnabled)('local Supabase engine and ladder integrati
     await runLadder(context, handleId);
     const { data: firstLadder, error: firstError } = await supabase
       .from('daily_ladders')
-      .select('slot,problem_key,status,target_tag,tag2,justification_src')
+      .select('slot,problem_key,status,target_tag,tag2,justification_src,day')
       .eq('handle_id', handleId)
       .order('slot');
     if (firstError) throw firstError;
@@ -225,7 +235,7 @@ describe.skipIf(!integrationEnabled)('local Supabase engine and ladder integrati
       problemKeys[5],
     ]);
     expect(firstLadder?.every(({ justification_src }) => justification_src === 'template')).toBe(true);
-    slotOneProblemKey = firstLadder![0]!.problem_key!;
+    const slotTwoProblemKey = firstLadder![1]!.problem_key!;
 
     await runLadder(context, handleId);
     const { data: secondLadder, error: secondError } = await supabase
@@ -236,23 +246,197 @@ describe.skipIf(!integrationEnabled)('local Supabase engine and ladder integrati
     if (secondError) throw secondError;
     expect(secondLadder).toEqual(firstLadder);
 
-    const { error: laterAcError } = await supabase.from('submissions').insert({
-      handle_id: handleId,
-      external_id: Date.now() + 100,
-      problem_key: slotOneProblemKey,
-      verdict: 'AC',
-      submitted_at: new Date(Date.now() + 1000).toISOString(),
-    });
+    const earliestAc = new Date(Date.now() + 1000).toISOString();
+    const laterAc = new Date(Date.parse(earliestAc) + 1000).toISOString();
+    const externalId = Date.now() + 100;
+    const { error: laterAcError } = await supabase.from('submissions').insert([
+      {
+        handle_id: handleId,
+        external_id: externalId,
+        problem_key: slotTwoProblemKey,
+        verdict: 'AC',
+        submitted_at: laterAc,
+      },
+      {
+        handle_id: handleId,
+        external_id: externalId + 1,
+        problem_key: slotTwoProblemKey,
+        verdict: 'AC',
+        submitted_at: earliestAc,
+      },
+    ]);
     if (laterAcError) throw laterAcError;
     await runEngine(context, handleId);
     const { data: solvedLadder, error: solvedLadderError } = await supabase
       .from('daily_ladders')
       .select('status,solved_at')
       .eq('handle_id', handleId)
-      .eq('problem_key', slotOneProblemKey)
+      .eq('problem_key', slotTwoProblemKey)
       .single();
     if (solvedLadderError) throw solvedLadderError;
     expect(solvedLadder?.status).toBe('solved');
-    expect(solvedLadder?.solved_at).not.toBeNull();
+    expect(solvedLadder?.solved_at).toBe(earliestAc);
+
+    const slotThreeKey = firstLadder![2]!.problem_key!;
+    const concurrentEarliestAc = new Date(Date.parse(laterAc) + 1000).toISOString();
+    const concurrentLaterAc = new Date(Date.parse(concurrentEarliestAc) + 1000).toISOString();
+    const { error: slotThreeAcError } = await supabase.from('submissions').insert([
+      {
+        handle_id: handleId,
+        external_id: externalId + 2,
+        problem_key: slotThreeKey,
+        verdict: 'AC',
+        submitted_at: concurrentLaterAc,
+      },
+      {
+        handle_id: handleId,
+        external_id: externalId + 3,
+        problem_key: slotThreeKey,
+        verdict: 'AC',
+        submitted_at: concurrentEarliestAc,
+      },
+    ]);
+    if (slotThreeAcError) throw slotThreeAcError;
+    const completion = [{
+      day: firstLadder![2]!.day,
+      slot: 3,
+      solved_at: concurrentEarliestAc,
+    }];
+    const concurrentUpdates = await Promise.all([
+      supabase.rpc('mark_ladder_completions', {
+        p_handle_id: handleId,
+        p_completions: completion,
+      }),
+      supabase.rpc('mark_ladder_completions', {
+        p_handle_id: handleId,
+        p_completions: completion,
+      }),
+    ]);
+    for (const result of concurrentUpdates) {
+      if (result.error) throw result.error;
+    }
+
+    await runEngine(context, handleId);
+    const { data: solvedSlotThree, error: solvedSlotThreeError } = await supabase
+      .from('daily_ladders')
+      .select('status,solved_at')
+      .eq('handle_id', handleId)
+      .eq('problem_key', slotThreeKey)
+      .single();
+    if (solvedSlotThreeError) throw solvedSlotThreeError;
+    expect(solvedSlotThree?.status).toBe('solved');
+    expect(solvedSlotThree?.solved_at).toBe(concurrentEarliestAc);
+
+    await runLadder(context, handleId);
+    const { data: rerunLadder, error: rerunError } = await supabase
+      .from('daily_ladders')
+      .select('status,solved_at')
+      .eq('handle_id', handleId)
+      .eq('problem_key', slotTwoProblemKey)
+      .single();
+    if (rerunError) throw rerunError;
+    expect(rerunLadder).toEqual(solvedLadder);
+  });
+
+  it('marks a late-night AC only in the matching Dhaka ladder day', async () => {
+    const { error: timezoneError } = await supabase
+      .from('profiles')
+      .update({ tz: 'Asia/Dhaka' })
+      .eq('id', userId);
+    if (timezoneError) throw timezoneError;
+
+    const problemKey = problemKeys[0]!;
+    const lateNight = '2026-12-07T17:59:59.000Z';
+    const nextDay = '2026-12-07T18:00:00.000Z';
+    const { error: ladderError } = await supabase
+      .from('daily_ladders')
+      .insert([
+        {
+          handle_id: handleId,
+          day: '2026-12-07',
+          slot: 1,
+          problem_key: problemKey,
+          status: 'pending',
+        },
+        {
+          handle_id: handleId,
+          day: '2026-12-08',
+          slot: 1,
+          problem_key: problemKey,
+          status: 'pending',
+        },
+      ]);
+    if (ladderError) throw ladderError;
+    const externalId = Date.now() + 200;
+    const { error: submissionsError } = await supabase.from('submissions').insert([
+      {
+        handle_id: handleId,
+        external_id: externalId,
+        problem_key: problemKey,
+        verdict: 'AC',
+        submitted_at: lateNight,
+      },
+      {
+        handle_id: handleId,
+        external_id: externalId + 1,
+        problem_key: problemKey,
+        verdict: 'AC',
+        submitted_at: nextDay,
+      },
+    ]);
+    if (submissionsError) throw submissionsError;
+
+    await runEngine(context, handleId);
+    const { data: boundaryRows, error: boundaryError } = await supabase
+      .from('daily_ladders')
+      .select('day,status,solved_at')
+      .eq('handle_id', handleId)
+      .eq('problem_key', problemKey)
+      .in('day', ['2026-12-07', '2026-12-08'])
+      .order('day');
+    if (boundaryError) throw boundaryError;
+    expect(boundaryRows).toEqual([
+      { day: '2026-12-07', status: 'solved', solved_at: lateNight },
+      { day: '2026-12-08', status: 'solved', solved_at: nextDay },
+    ]);
+  });
+
+  it('computes streak activity across verified handles including an old-problem re-AC', async () => {
+    const { error: timezoneError } = await supabase
+      .from('profiles')
+      .update({ tz: 'UTC' })
+      .eq('id', userId);
+    if (timezoneError) throw timezoneError;
+    const now = new Date();
+    const today = now.toISOString().slice(0, 10);
+    const todayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const yesterdayAc = new Date(todayStart - 12 * 60 * 60 * 1000).toISOString();
+    const { error: activityError } = await supabase.from('submissions').insert([
+      {
+        handle_id: handleId,
+        external_id: Date.now() + 300,
+        problem_key: problemKeys[0]!,
+        verdict: 'AC',
+        submitted_at: yesterdayAc,
+      },
+      {
+        handle_id: siblingHandleId,
+        external_id: Date.now() + 301,
+        problem_key: problemKeys[0]!,
+        verdict: 'AC',
+        submitted_at: now.toISOString(),
+      },
+    ]);
+    if (activityError) throw activityError;
+
+    await runStreak(context, handleId);
+    const { data: streak, error: streakError } = await supabase
+      .from('streaks')
+      .select('current,last_active_day')
+      .eq('user_id', userId)
+      .single();
+    if (streakError) throw streakError;
+    expect(streak?.last_active_day).toBe(today);
+    expect(streak?.current).toBeGreaterThanOrEqual(2);
   });
 });

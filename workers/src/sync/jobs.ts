@@ -17,6 +17,11 @@ import {
   type LadderCandidate,
   type ServedProblem,
 } from '../engine/ladder.js';
+import {
+  deriveLadderCompletions,
+  type LadderCompletionSlot,
+  type LadderCompletionSubmission,
+} from '../engine/ladderCompletion.js';
 
 const QUERY_PAGE_SIZE = 1000;
 
@@ -50,6 +55,13 @@ interface SubmissionDbRow {
   problem_key: string;
   verdict: EngineSubmission['verdict'];
   submitted_at: string;
+}
+
+interface LadderDbRow {
+  day: string;
+  slot: number;
+  status: string;
+  problem_key: string | null;
 }
 
 export interface SyncContext {
@@ -159,6 +171,96 @@ export function toRatedProblem(
     name: row.name,
     idx: row.idx,
   };
+}
+
+async function applyLadderCompletions(
+  context: SyncContext,
+  handleId: string,
+  submissions?: SubmissionDbRow[],
+  problems?: Map<string, RatedProblem>,
+): Promise<void> {
+  const handle = await verifiedHandle(context, handleId);
+  if (!handle) return;
+  const [
+    { data: profile, error: profileError },
+    { data: ladderRows, error: ladderError },
+  ] = await Promise.all([
+    context.supabase
+      .from('profiles')
+      .select('tz')
+      .eq('id', handle.user_id)
+      .maybeSingle(),
+    context.supabase
+      .from('daily_ladders')
+      .select('day,slot,status,problem_key')
+      .eq('handle_id', handleId)
+      .eq('status', 'pending'),
+  ]);
+  if (profileError) throw profileError;
+  if (ladderError) throw ladderError;
+  if (!profile?.tz) throw new Error('profile_timezone_missing');
+  const rows = (ladderRows ?? []) as LadderDbRow[];
+  if (rows.length === 0) return;
+
+  const [acRows, catalogRows] = await Promise.all([
+    submissions == null
+      ? fetchAllPages<SubmissionDbRow>((start, end) =>
+          context.supabase
+            .from('submissions')
+            .select('problem_key,verdict,submitted_at')
+            .eq('handle_id', handleId)
+            .eq('verdict', 'AC')
+            .order('id')
+            .range(start, end),
+        )
+      : Promise.resolve(submissions),
+    problems == null
+      ? loadProblems(context, handle.platform)
+      : Promise.resolve(null),
+  ]);
+  const problemMap = problems ?? new Map(
+    (catalogRows ?? []).map((row) => [
+      row.problem_key,
+      toRatedProblem(row, null),
+    ]),
+  );
+  const canonicalByProblem = new Map(
+    [...problemMap].map(([problemKey, problem]) => [
+      problemKey,
+      problem.canonicalKey,
+    ]),
+  );
+  const completionSlots: LadderCompletionSlot[] = rows.map((row) => ({
+    day: row.day,
+    slot: row.slot,
+    status: row.status,
+    problemKey: row.problem_key,
+    canonicalKey: row.problem_key == null
+      ? null
+      : canonicalByProblem.get(row.problem_key) ?? null,
+  }));
+  const completionSubmissions: LadderCompletionSubmission[] = acRows.map((row) => ({
+    problemKey: row.problem_key,
+    verdict: row.verdict,
+    submittedAt: row.submitted_at,
+  }));
+  const completions = deriveLadderCompletions(
+    completionSlots,
+    completionSubmissions,
+    canonicalByProblem,
+    profile.tz,
+  );
+  if (completions.length === 0) return;
+
+  const { error } = await context.supabase.rpc('mark_ladder_completions', {
+    p_handle_id: handleId,
+    p_completions: completions.map(({ day, slot, solvedAt }) => ({
+      day,
+      slot,
+      solved_at: solvedAt,
+    })),
+  });
+  if (error) throw error;
 }
 
 async function insertSubmissions(context: SyncContext, handleId: string, items: CfSubmission[]) {
@@ -352,6 +454,9 @@ export async function runEngine(context: SyncContext, handleId: string): Promise
     },
   );
   if (writeError) throw writeError;
+  if (writeSucceeded === true) {
+    await applyLadderCompletions(context, handleId, data, problems);
+  }
   return writeSucceeded === true;
 }
 
@@ -372,7 +477,8 @@ export async function runLadder(context: SyncContext, handleId: string): Promise
   ]);
   if (profileError) throw profileError;
   if (stateError) throw stateError;
-  const timeZone = profile?.tz ?? 'UTC';
+  if (!profile?.tz) throw new Error('profile_timezone_missing');
+  const timeZone = profile.tz;
   const localDate = localDateInTimeZone(Date.now(), timeZone);
   const { data: existing, error: existingError } = await context.supabase
     .from('daily_ladders')
@@ -381,7 +487,10 @@ export async function runLadder(context: SyncContext, handleId: string): Promise
     .eq('day', localDate)
     .limit(1);
   if (existingError) throw existingError;
-  if (existing && existing.length > 0) return;
+  if (existing && existing.length > 0) {
+    await applyLadderCompletions(context, handleId);
+    return;
+  }
 
   const [{ data: verifiedHandles, error: handlesError }, { data: scoreRows, error: scoresError }] =
     await Promise.all([
@@ -521,6 +630,7 @@ export async function runLadder(context: SyncContext, handleId: string): Promise
   });
   if (insertError) throw insertError;
   if (inserted !== true) return;
+  await applyLadderCompletions(context, handleId, submissionRows, problemMap);
 }
 
 function shiftLocalDate(date: string, days: number): string {
@@ -532,23 +642,40 @@ function shiftLocalDate(date: string, days: number): string {
 export async function runStreak(context: SyncContext, handleId: string): Promise<void> {
   const handle = await verifiedHandle(context, handleId);
   if (!handle) return;
-  const { data: profile } = await context.supabase
-    .from('profiles')
-    .select('tz')
-    .eq('id', handle.user_id)
-    .maybeSingle();
-  const tz = profile?.tz ?? 'UTC';
-  const { data: acRows } = await context.supabase
-    .from('submissions')
-    .select('submitted_at')
-    .eq('handle_id', handleId)
-    .eq('verdict', 'AC');
-  const acTimestamps = (acRows ?? []).map((row) => new Date(row.submitted_at).getTime() / 1000);
+  const [{ data: profile, error: profileError }, { data: verifiedHandles, error: handlesError }] =
+    await Promise.all([
+      context.supabase
+        .from('profiles')
+        .select('tz')
+        .eq('id', handle.user_id)
+        .maybeSingle(),
+      context.supabase
+        .from('handles')
+        .select('id')
+        .eq('user_id', handle.user_id)
+        .eq('status', 'verified'),
+    ]);
+  if (profileError) throw profileError;
+  if (handlesError) throw handlesError;
+  if (!profile?.tz) throw new Error('profile_timezone_missing');
+  const verifiedHandleIds = (verifiedHandles ?? []).map(({ id }) => id);
+  const acRows = await fetchAllPages<{ submitted_at: string }>((start, end) =>
+    context.supabase
+      .from('submissions')
+      .select('submitted_at')
+      .in('handle_id', verifiedHandleIds)
+      .eq('verdict', 'AC')
+      .order('submitted_at')
+      .range(start, end),
+  );
+  const tz = profile.tz;
+  const acTimestamps = acRows.map((row) => new Date(row.submitted_at).getTime() / 1000);
   const streak = computeStreak(acTimestamps, Date.now() / 1000, tz);
-  await context.supabase.from('streaks').upsert({
+  const { error } = await context.supabase.from('streaks').upsert({
     user_id: handle.user_id,
     current: streak.current,
     longest: streak.longest,
     last_active_day: streak.lastActiveDay || null,
   }, { onConflict: 'user_id' });
+  if (error) throw error;
 }

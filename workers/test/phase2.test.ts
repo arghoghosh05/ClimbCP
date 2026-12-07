@@ -49,6 +49,35 @@ describe('Phase 2 pure sync logic', () => {
     expect(computeStreak([], now, 'UTC')).toMatchObject({ current: 0 });
   });
 
+  it('counts any AC day once, expires after a two-day gap, and preserves longest', () => {
+    const now = Date.parse('2026-12-07T12:00:00Z') / 1000;
+    const activeYesterday = Date.parse('2026-12-06T08:00:00Z') / 1000;
+    const duplicateAcYesterday = Date.parse('2026-12-06T18:00:00Z') / 1000;
+    const twoDaysAgo = Date.parse('2026-12-05T08:00:00Z') / 1000;
+
+    expect(
+      computeStreak([activeYesterday, duplicateAcYesterday], now, 'UTC'),
+    ).toMatchObject({ current: 1, longest: 1, lastActiveDay: '2026-12-06' });
+    expect(
+      computeStreak([twoDaysAgo], now, 'UTC'),
+    ).toMatchObject({ current: 0, longest: 1, lastActiveDay: '2026-12-05' });
+  });
+
+  it('tracks a longer historical run when the current streak is inactive', () => {
+    const now = Date.parse('2026-12-10T12:00:00Z') / 1000;
+    const activeDays = [
+      '2026-12-01T10:00:00Z',
+      '2026-12-02T10:00:00Z',
+      '2026-12-03T10:00:00Z',
+    ].map((value) => Date.parse(value) / 1000);
+
+    expect(computeStreak(activeDays, now, 'UTC')).toMatchObject({
+      current: 0,
+      longest: 3,
+      lastActiveDay: '2026-12-03',
+    });
+  });
+
   it('deduplicates Div1 and Div2 variants and cross-platform names', () => {
     const keys = canonicalDedupe([
       { platform: 'codeforces', problemKey: '1500A', name: 'Red and Blue', contestId: 1500 },
