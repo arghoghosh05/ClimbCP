@@ -22,6 +22,7 @@ import {
   type LadderCompletionSlot,
   type LadderCompletionSubmission,
 } from '../engine/ladderCompletion.js';
+import { effectiveRatingOffset } from '../engine/recalibration.js';
 
 const QUERY_PAGE_SIZE = 1000;
 
@@ -471,7 +472,7 @@ export async function runLadder(context: SyncContext, handleId: string): Promise
       .maybeSingle(),
     context.supabase
       .from('ladder_state')
-      .select('rating_offset')
+      .select('mode,rating_offset,eased_until')
       .eq('handle_id', handleId)
       .maybeSingle(),
   ]);
@@ -604,7 +605,11 @@ export async function runLadder(context: SyncContext, handleId: string): Promise
     userId: handle.user_id,
     localDate,
     rating: effective.snappedRating,
-    ratingOffset: state?.rating_offset ?? 0,
+    ratingOffset: effectiveRatingOffset({
+      mode: state?.mode === 'eased' ? 'eased' : 'normal',
+      ratingOffset: state?.rating_offset ?? 0,
+      easedUntil: state?.eased_until ?? null,
+    }, Date.now()),
     weakness,
     unexploredTags: unexploredCatalogTags(candidates, scoreRows ?? []),
     candidates,

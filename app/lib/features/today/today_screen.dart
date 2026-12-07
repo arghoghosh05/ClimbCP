@@ -148,6 +148,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen>
     try {
       final repository = ref.read(todayRepositoryProvider);
       if (requestSync) await repository.requestSync(handle.id);
+      await repository.markTodayOpened(handle.id);
       final loaded = await repository.load(handle.id);
       if (!mounted) return;
       setState(() {
@@ -354,6 +355,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen>
     if (!mounted || selectedHandle?.id != handleId) return;
     try {
       final repository = ref.read(todayRepositoryProvider);
+      await repository.markTodayOpened(handleId);
       await repository.requestLadder(handleId);
       final loaded = await repository.load(handleId);
       if (!mounted || selectedHandle?.id != handleId) return;

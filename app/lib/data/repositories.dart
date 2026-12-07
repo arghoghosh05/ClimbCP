@@ -34,6 +34,7 @@ abstract interface class TodayRepository {
   Future<Map<String, dynamic>> getSyncStatus(String handleId);
   Future<Map<String, dynamic>> requestSync(String handleId);
   Future<Map<String, dynamic>> requestLadder(String handleId);
+  Future<void> markTodayOpened(String handleId);
   Future<void> touchLastSeen();
 }
 
@@ -208,11 +209,6 @@ class SupabaseTodayRepository implements TodayRepository {
     final solvedAtLocal = Map<String, dynamic>.from(
       summary['ladder_solved_at_local'] as Map? ?? const {},
     );
-    final ladderState = await client
-        .from('ladder_state')
-        .select('mode')
-        .eq('handle_id', handleId)
-        .maybeSingle();
     final ladderRows = await client
         .from('daily_ladders')
         .select(
@@ -304,7 +300,7 @@ class SupabaseTodayRepository implements TodayRepository {
       lastError: summary['last_error'] as String?,
       syncQueued: summary['sync_queued'] == true,
       syncJobStatus: summary['sync_job_status'] as String?,
-      ladderMode: ladderState?['mode'] as String? ?? 'normal',
+      ladderMode: summary['ladder_mode'] as String? ?? 'normal',
       ladder: ladder,
       tagScores: tags,
       unexploredTags: tags
@@ -344,6 +340,14 @@ class SupabaseTodayRepository implements TodayRepository {
       params: {'handle_id': handleId},
     );
     return Map<String, dynamic>.from(data as Map);
+  }
+
+  @override
+  Future<void> markTodayOpened(String handleId) async {
+    await Supabase.instance.client.rpc(
+      'mark_today_opened',
+      params: {'p_handle_id': handleId},
+    );
   }
 
   @override

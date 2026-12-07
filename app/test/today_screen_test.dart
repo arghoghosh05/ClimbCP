@@ -22,6 +22,7 @@ class FakeTodayRepository implements TodayRepository {
   bool failLoad = false;
   int syncRequests = 0;
   int ladderRequests = 0;
+  int todayOpenMarks = 0;
   int loadCalls = 0;
   List<TodaySnapshot>? loadQueue;
 
@@ -55,6 +56,11 @@ class FakeTodayRepository implements TodayRepository {
   Future<Map<String, dynamic>> requestSync(String handleId) async {
     syncRequests++;
     return syncRequest;
+  }
+
+  @override
+  Future<void> markTodayOpened(String handleId) async {
+    todayOpenMarks++;
   }
 
   @override
@@ -154,6 +160,18 @@ void main() {
 
     expect(find.text('VERIFY A HANDLE'), findsNWidgets(2));
     expect(find.text('DAILY LADDER'), findsNothing);
+  });
+
+  testWidgets('shows the recalibration banner only in eased mode', (
+    tester,
+  ) async {
+    final repository = FakeTodayRepository()
+      ..snapshot = todaySnapshot(ladder: [ladderRow()], ladderMode: 'eased');
+    await tester.pumpWidget(testApp(const TodayScreen(), repository));
+    await tester.pumpAndSettle();
+
+    expect(find.text('RECALIBRATED −100 FOR 48H'), findsOneWidget);
+    expect(repository.todayOpenMarks, 1);
   });
 
   testWidgets('renders pending, solved, and unavailable ladder cards', (
@@ -331,6 +349,7 @@ void main() {
 
     expect(repository.ladderRequests, 1);
     expect(repository.loadCalls, greaterThanOrEqualTo(2));
+    expect(repository.todayOpenMarks, 2);
   });
 
   testWidgets('shows loading request status and completes sync polling', (
