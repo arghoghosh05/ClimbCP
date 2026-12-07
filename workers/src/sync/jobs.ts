@@ -142,7 +142,10 @@ async function loadUserSolves(context: SyncContext, handleIds: string[]): Promis
   );
 }
 
-function toRatedProblem(row: ProblemDbRow, contestPhase: string | null): RatedProblem {
+export function toRatedProblem(
+  row: ProblemDbRow,
+  contest: Pick<ContestDbRow, 'name' | 'phase'> | null,
+): RatedProblem {
   return {
     problemKey: row.problem_key,
     canonicalKey: row.canonical_key,
@@ -151,8 +154,8 @@ function toRatedProblem(row: ProblemDbRow, contestPhase: string | null): RatedPr
     solvedCount: row.solved_count ?? 0,
     isSpecial: row.is_special ?? false,
     contestId: row.contest_id,
-    contestName: row.contest_name,
-    contestPhase,
+    contestName: contest?.name ?? row.contest_name,
+    contestPhase: contest?.phase ?? null,
     name: row.name,
     idx: row.idx,
   };
@@ -285,14 +288,11 @@ export async function runEngine(context: SyncContext, handleId: string): Promise
   ]);
   if (statsResult.error) throw statsResult.error;
   const contestRows = await loadContests(context);
-  const contestPhases = new Map(contestRows.map((contest) => [contest.contest_id, contest.phase]));
+  const contestsById = new Map(contestRows.map((contest) => [contest.contest_id, contest]));
   const problems = new Map<string, RatedProblem>(
     problemRows.map((row) => [
       row.problem_key,
-      toRatedProblem(
-        row,
-        row.contest_id == null ? null : contestPhases.get(row.contest_id) ?? null,
-      ),
+      toRatedProblem(row, row.contest_id == null ? null : contestsById.get(row.contest_id) ?? null),
     ]),
   );
   const engineSubmissions: EngineSubmission[] = data.map((row) => ({
@@ -404,7 +404,7 @@ export async function runLadder(context: SyncContext, handleId: string): Promise
   const platforms = [...new Set(ownerHandles.map(({ platform }) => platform))];
   const problemRowsByPlatform = new Map<string, ProblemDbRow[]>();
   const allContests = await loadContests(context);
-  const contestPhases = new Map(allContests.map((contest) => [contest.contest_id, contest.phase]));
+  const contestsById = new Map(allContests.map((contest) => [contest.contest_id, contest]));
   for (const platform of platforms) {
     problemRowsByPlatform.set(platform, await loadProblems(context, platform));
   }
@@ -428,10 +428,7 @@ export async function runLadder(context: SyncContext, handleId: string): Promise
 
   const problemRows = problemRowsByPlatform.get(handle.platform) ?? [];
   const candidates: LadderCandidate[] = problemRows.map((row) =>
-    toRatedProblem(
-      row,
-      row.contest_id == null ? null : contestPhases.get(row.contest_id) ?? null,
-    ),
+    toRatedProblem(row, row.contest_id == null ? null : contestsById.get(row.contest_id) ?? null),
   );
   const solvesForHandle = allUserSolves.filter((solve) => solve.handle_id === handleId);
   const [submissionRows, statsResult] = await Promise.all([
@@ -454,10 +451,7 @@ export async function runLadder(context: SyncContext, handleId: string): Promise
   const problemMap = new Map<string, RatedProblem>(
     problemRows.map((row) => [
       row.problem_key,
-      toRatedProblem(
-        row,
-        row.contest_id == null ? null : contestPhases.get(row.contest_id) ?? null,
-      ),
+      toRatedProblem(row, row.contest_id == null ? null : contestsById.get(row.contest_id) ?? null),
     ]),
   );
   const solvedRatings: SolvedProblemRating[] = solvesForHandle

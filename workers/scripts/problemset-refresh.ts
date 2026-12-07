@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { createCodeforcesAdapter } from '../src/adapters/codeforces.js';
+import { mapCodeforcesCatalogRows } from '../src/sync/catalog.js';
 
 const url = process.env.SUPABASE_URL;
 const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -17,22 +18,19 @@ const acquireSlot = async (_host: 'codeforces', maxWaitMs: number) => {
 
 const adapter = createCodeforcesAdapter(acquireSlot);
 const catalog = await adapter.fetchProblemCatalog();
-const rows = catalog.map((problem) => ({
-  platform: 'codeforces',
-  problem_key: problem.problemKey,
-  contest_id: problem.contestId ?? null,
-  idx: problem.idx ?? null,
-  name: problem.name,
-  contest_name: null,
-  rating: problem.rating ?? null,
-  tags: problem.tags,
-  solved_count: problem.solvedCount,
-  is_special: problem.isSpecial,
-  canonical_key: problem.canonicalKey,
-  fetched_at: new Date().toISOString(),
-}));
+const contests = await adapter.fetchContests();
+const { problems: rows, contests: contestRows } = mapCodeforcesCatalogRows(
+  catalog,
+  contests,
+);
 
 if (rows.length === 0) throw new Error('Problem catalog is empty');
+if (contests.length === 0) throw new Error('Contest catalog is empty');
+const { error: contestError } = await supabase
+  .from('contests')
+  .upsert(contestRows, { onConflict: 'platform,contest_id' });
+if (contestError) throw contestError;
+
 const { error } = await supabase
   .from('problems')
   .upsert(rows, { onConflict: 'platform,problem_key', count: 'exact' });
