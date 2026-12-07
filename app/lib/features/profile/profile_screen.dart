@@ -119,8 +119,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             ),
           )),
         const SizedBox(height: 16),
-        const AppButton(label: 'VERIFY ACTION — COMING SOON', onPressed: null),
-        const SizedBox(height: 16),
         AppButton(
           label: 'SIGN OUT',
           onPressed: () async {

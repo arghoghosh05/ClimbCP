@@ -8,10 +8,10 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'features/sign_in_screen.dart';
 import 'features/shell_screen.dart';
-import 'features/placeholders_screen.dart';
 import 'features/profile/profile_screen.dart';
 import 'features/lookup/lookup_screen.dart';
 import 'features/stats/stats_screen.dart';
+import 'features/today/today_screen.dart';
 import 'theme/app_theme.dart';
 
 class AuthNotifier extends ChangeNotifier {
@@ -90,7 +90,7 @@ class ClimbCPApp extends StatelessWidget {
             child: child,
           ),
           routes: [
-            GoRoute(path: '/today', builder: (context, state) => const TodayGateScreen()),
+            GoRoute(path: '/today', builder: (context, state) => const TodayScreen()),
             GoRoute(path: '/stats', builder: (context, state) => const StatsScreen()),
             GoRoute(path: '/lookup', builder: (context, state) => const LookupScreen()),
             GoRoute(

@@ -24,6 +24,8 @@ class FakeHandleRepository implements HandleRepository {
   Future<Map<String, dynamic>> getSyncStatus(String handleId) async => {};
   @override
   Future<Map<String, dynamic>> requestSync(String handleId) async => {};
+  @override
+  Future<int> submissionsCount(String handleId) async => 0;
 }
 
 void main() {

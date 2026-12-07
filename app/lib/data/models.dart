@@ -62,3 +62,87 @@ class LookupResult {
     retryAfterS: json['retry_after_s'] as int?,
   );
 }
+
+class TodayLadderRow {
+  const TodayLadderRow({
+    required this.slot,
+    required this.status,
+    required this.problemKey,
+    required this.problemName,
+    required this.problemIndex,
+    required this.rating,
+    required this.targetTag,
+    required this.tag2,
+    required this.justification,
+    required this.justificationSource,
+  });
+
+  final int slot;
+  final String status;
+  final String? problemKey;
+  final String? problemName;
+  final String? problemIndex;
+  final int? rating;
+  final String? targetTag;
+  final String? tag2;
+  final String? justification;
+  final String? justificationSource;
+}
+
+class TodayTagScore {
+  const TodayTagScore({
+    required this.tag,
+    required this.status,
+    required this.attempts,
+    required this.solved,
+    required this.acRate,
+    required this.weakness,
+    required this.wa,
+    required this.tle,
+    required this.mle,
+    required this.re,
+    required this.friction14,
+  });
+
+  final String tag;
+  final String status;
+  final int attempts;
+  final int solved;
+  final double? acRate;
+  final double? weakness;
+  final int wa;
+  final int tle;
+  final int mle;
+  final int re;
+  final int friction14;
+}
+
+class TodaySnapshot {
+  const TodaySnapshot({
+    required this.localDate,
+    required this.solvedToday,
+    required this.streak,
+    required this.lastSyncedAt,
+    required this.lastError,
+    required this.syncQueued,
+    required this.syncJobStatus,
+    required this.ladderMode,
+    required this.ladder,
+    required this.tagScores,
+    required this.unexploredTags,
+    required this.timeToAcSeconds,
+  });
+
+  final String localDate;
+  final int solvedToday;
+  final int streak;
+  final DateTime? lastSyncedAt;
+  final String? lastError;
+  final bool syncQueued;
+  final String? syncJobStatus;
+  final String ladderMode;
+  final List<TodayLadderRow> ladder;
+  final List<TodayTagScore> tagScores;
+  final List<String> unexploredTags;
+  final List<int> timeToAcSeconds;
+}

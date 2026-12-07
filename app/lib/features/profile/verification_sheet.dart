@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../data/models.dart';
 import '../../data/repositories.dart';
@@ -101,11 +100,8 @@ class _VerificationSheetState extends State<VerificationSheet> {
           break;
         case 'verified':
           syncStatus = await widget.repository.getSyncStatus(widget.handle.id);
-          final rows = await Supabase.instance.client
-              .from('submissions')
-              .select('id')
-              .eq('handle_id', widget.handle.id);
-          submissionsCount = (rows as List<dynamic>).length;
+          submissionsCount =
+              await widget.repository.submissionsCount(widget.handle.id);
           setState(() => state = 'success');
           break;
         default:
@@ -134,7 +130,13 @@ class _VerificationSheetState extends State<VerificationSheet> {
           Text('VERIFY ${widget.handle.handle}', style: Theme.of(context).textTheme.headlineLarge),
           const SizedBox(height: 16),
           if (state == 'waiting' && code == null)
-            ..._methodSelection(context),
+            ...[
+              ..._methodSelection(context),
+              const SizedBox(height: 12),
+              const Text('1. CHOOSE A VERIFICATION METHOD.'),
+              const SizedBox(height: 4),
+              const Text('2. PLACE THE CODE ON YOUR CODEFORCES PROFILE OR SUBMIT THE ASSIGNED COMPILE ERROR.'),
+            ],
           if (code != null) ...[
             Text(code!, style: Theme.of(context).textTheme.displayLarge),
             Align(
@@ -145,8 +147,16 @@ class _VerificationSheetState extends State<VerificationSheet> {
               ),
             ),
             Text('$minutes:$seconds', style: Theme.of(context).textTheme.headlineSmall?.copyWith(color: AppColors.aqua)),
-            if (method == 'compile_error')
-              Text('SUBMIT NON-COMPILING CODE TO ${problemKey ?? ''}'),
+            const SizedBox(height: 8),
+            if (method == 'profile_field') ...[
+              const Text('1. OPEN CODEFORCES SETTINGS / SOCIAL.'),
+              const Text('2. PUT THE CODE IN FIRST NAME, LAST NAME, OR ORGANIZATION.'),
+              const Text('3. SAVE, THEN TAP CHECK NOW.'),
+            ] else ...[
+              Text('1. SUBMIT NON-COMPILING CODE TO ${problemKey ?? ''}.'),
+              const Text('2. SUBMIT FROM THIS HANDLE BEFORE THE TIMER EXPIRES.'),
+              const Text('3. TAP CHECK NOW.'),
+            ],
           ],
           const SizedBox(height: 8),
           if (state == 'busy')
@@ -159,6 +169,8 @@ class _VerificationSheetState extends State<VerificationSheet> {
             const Text('HANDLE NOT FOUND.', style: TextStyle(color: AppColors.wa)),
           if (state == 'checking')
             const Text('CHECKING'),
+          if (state == 'error')
+            const Text('COULD NOT CHECK VERIFICATION. TRY AGAIN.'),
           if (state == 'success')
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,

@@ -22,6 +22,16 @@ abstract interface class HandleRepository {
   Future<Map<String, dynamic>> checkVerification(String handleId);
   Future<Map<String, dynamic>> getSyncStatus(String handleId);
   Future<Map<String, dynamic>> requestSync(String handleId);
+  Future<int> submissionsCount(String handleId);
+}
+
+abstract interface class TodayRepository {
+  Future<List<HandleRow>> verifiedHandles();
+  Future<TodaySnapshot> load(String handleId);
+  Future<Map<String, dynamic>> getSyncStatus(String handleId);
+  Future<Map<String, dynamic>> requestSync(String handleId);
+  Future<Map<String, dynamic>> requestLadder(String handleId);
+  Future<void> touchLastSeen();
 }
 
 abstract interface class LookupRepository {
@@ -148,6 +158,186 @@ class SupabaseHandleRepository implements HandleRepository {
       params: {'handle_id': handleId},
     );
     return Map<String, dynamic>.from(data as Map);
+  }
+
+  @override
+  Future<int> submissionsCount(String handleId) async {
+    final result = await Supabase.instance.client
+        .from('submissions')
+        .select('id')
+        .eq('handle_id', handleId)
+        .count();
+    return result.count;
+  }
+}
+
+class SupabaseTodayRepository implements TodayRepository {
+  @override
+  Future<List<HandleRow>> verifiedHandles() async {
+    final rows = await Supabase.instance.client
+        .from('handles')
+        .select('id,platform,handle,status')
+        .eq('status', 'verified')
+        .order('created_at');
+    return (rows as List<dynamic>)
+        .map((row) => HandleRow.fromJson(Map<String, dynamic>.from(row as Map)))
+        .toList();
+  }
+
+  @override
+  Future<TodaySnapshot> load(String handleId) async {
+    final client = Supabase.instance.client;
+    final user = client.auth.currentUser;
+    if (user == null) throw const AuthException('Not signed in');
+
+    final summary = Map<String, dynamic>.from(
+      await client.rpc(
+        'get_today_summary',
+        params: {'p_handle_id': handleId},
+      ) as Map,
+    );
+    final localDate = summary['local_date'] as String;
+    final syncStatus = Map<String, dynamic>.from(
+      await client.rpc(
+        'get_sync_status',
+        params: {'handle_id': handleId},
+      ) as Map,
+    );
+    final streakRow = await client
+        .from('streaks')
+        .select('current')
+        .eq('user_id', user.id)
+        .maybeSingle();
+    final ladderState = await client
+        .from('ladder_state')
+        .select('mode')
+        .eq('handle_id', handleId)
+        .maybeSingle();
+    final ladderRows = await client
+        .from('daily_ladders')
+        .select(
+          'slot,problem_key,target_tag,tag2,rating_lo,rating_hi,justification,justification_src,status',
+        )
+        .eq('handle_id', handleId)
+        .eq('day', localDate)
+        .order('slot');
+    final tagRows = await client
+        .from('tag_scores')
+        .select(
+          'tag,status,attempts,solved,ac_rate,weakness,wa,tle,mle,re,friction14',
+        )
+        .eq('handle_id', handleId)
+        .order('weakness', ascending: false);
+    final solveRows = await client
+        .from('solves')
+        .select('time_to_ac_s')
+        .eq('handle_id', handleId);
+
+    final ladders = ladderRows as List<dynamic>;
+    final problemKeys = ladders
+        .map((row) => (row as Map<String, dynamic>)['problem_key'] as String?)
+        .whereType<String>()
+        .toSet()
+        .toList();
+    final problemRows = problemKeys.isEmpty
+        ? <dynamic>[]
+        : await client
+              .from('problems')
+              .select('problem_key,name,idx,rating')
+              .eq('platform', 'codeforces')
+              .inFilter('problem_key', problemKeys);
+    final problemByKey = <String, Map<String, dynamic>>{
+      for (final row in problemRows)
+        (row as Map<String, dynamic>)['problem_key'] as String:
+            Map<String, dynamic>.from(row),
+    };
+    final ladder = ladders.map((raw) {
+      final row = Map<String, dynamic>.from(raw as Map);
+      final details = problemByKey[row['problem_key']] ?? const <String, dynamic>{};
+      return TodayLadderRow(
+        slot: (row['slot'] as num).toInt(),
+        status: row['status'] as String,
+        problemKey: row['problem_key'] as String?,
+        problemName: details['name'] as String?,
+        problemIndex: details['idx'] as String?,
+        rating: (details['rating'] as num?)?.toInt(),
+        targetTag: row['target_tag'] as String?,
+        tag2: row['tag2'] as String?,
+        justification: row['justification'] as String?,
+        justificationSource: row['justification_src'] as String?,
+      );
+    }).toList();
+    final tags = (tagRows as List<dynamic>).map((raw) {
+      final row = Map<String, dynamic>.from(raw as Map);
+      return TodayTagScore(
+        tag: row['tag'] as String,
+        status: row['status'] as String,
+        attempts: (row['attempts'] as num?)?.toInt() ?? 0,
+        solved: (row['solved'] as num?)?.toInt() ?? 0,
+        acRate: (row['ac_rate'] as num?)?.toDouble(),
+        weakness: (row['weakness'] as num?)?.toDouble(),
+        wa: (row['wa'] as num?)?.toInt() ?? 0,
+        tle: (row['tle'] as num?)?.toInt() ?? 0,
+        mle: (row['mle'] as num?)?.toInt() ?? 0,
+        re: (row['re'] as num?)?.toInt() ?? 0,
+        friction14: (row['friction14'] as num?)?.toInt() ?? 0,
+      );
+    }).toList();
+    final solves = solveRows as List<dynamic>;
+
+    return TodaySnapshot(
+      localDate: localDate,
+      solvedToday: (summary['solved_today'] as num).toInt(),
+      streak: (streakRow?['current'] as num?)?.toInt() ?? 0,
+      lastSyncedAt: DateTime.tryParse(syncStatus['last_synced_at'] as String? ?? ''),
+      lastError: syncStatus['last_error'] as String?,
+      syncQueued: syncStatus['queued'] == true,
+      syncJobStatus: syncStatus['job_status'] as String?,
+      ladderMode: ladderState?['mode'] as String? ?? 'normal',
+      ladder: ladder,
+      tagScores: tags,
+      unexploredTags: tags
+          .where((tag) => tag.status == 'unexplored')
+          .map((tag) => tag.tag)
+          .toList(),
+      timeToAcSeconds: solves
+          .map((row) => (row as Map<String, dynamic>)['time_to_ac_s'] as num?)
+          .whereType<num>()
+          .map((seconds) => seconds.toInt())
+          .toList(),
+    );
+  }
+
+  @override
+  Future<Map<String, dynamic>> getSyncStatus(String handleId) async {
+    final data = await Supabase.instance.client.rpc(
+      'get_sync_status',
+      params: {'handle_id': handleId},
+    );
+    return Map<String, dynamic>.from(data as Map);
+  }
+
+  @override
+  Future<Map<String, dynamic>> requestSync(String handleId) async {
+    final data = await Supabase.instance.client.rpc(
+      'request_sync',
+      params: {'handle_id': handleId},
+    );
+    return Map<String, dynamic>.from(data as Map);
+  }
+
+  @override
+  Future<Map<String, dynamic>> requestLadder(String handleId) async {
+    final data = await Supabase.instance.client.rpc(
+      'request_ladder',
+      params: {'handle_id': handleId},
+    );
+    return Map<String, dynamic>.from(data as Map);
+  }
+
+  @override
+  Future<void> touchLastSeen() async {
+    await Supabase.instance.client.rpc('touch_last_seen');
   }
 }
 

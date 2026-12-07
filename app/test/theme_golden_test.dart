@@ -15,7 +15,7 @@ void main() {
 
   testWidgets('primitives golden', (tester) async {
     await tester.pumpWidget(MaterialApp(
-      theme: buildAppTheme(),
+      theme: _bundledFontTheme(),
       home: const Scaffold(
         body: Center(
           child: Column(
@@ -53,4 +53,12 @@ void main() {
     expect(size.width.isFinite, isTrue);
     expect(size.height, 48);
   });
+}
+
+ThemeData _bundledFontTheme() {
+  final theme = buildAppTheme();
+  return theme.copyWith(
+    textTheme: theme.textTheme.apply(fontFamily: 'Cousine'),
+    primaryTextTheme: theme.primaryTextTheme.apply(fontFamily: 'Cousine'),
+  );
 }
