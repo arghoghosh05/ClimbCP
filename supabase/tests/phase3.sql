@@ -295,7 +295,7 @@ select throws_ok(
   'unverified owner cannot request a ladder'
 );
 select throws_ok(
-  $$select request_ladder('71000000-0000-4000-8000-000000000001')$$,
+  $$select request_ladder('71000000-0000-4000-8000-000000000003')$$,
   'P0001',
   'handle_not_verified',
   'another user cannot request the verified owner ladder'

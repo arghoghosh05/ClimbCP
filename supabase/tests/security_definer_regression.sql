@@ -61,7 +61,7 @@ select acquire_slot('codeforces', 8000);
 select enqueue_job(
   'secdef_enqueue_probe',
   '{"handle_id":"61000000-0000-4000-8000-000000000003"}',
-  1,
+  1::smallint,
   now()
 );
 select * from claim_jobs(10);

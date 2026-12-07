@@ -240,7 +240,7 @@ describe.skipIf(!integrationEnabled)('local Supabase engine and ladder integrati
     await runLadder(context, handleId);
     const { data: secondLadder, error: secondError } = await supabase
       .from('daily_ladders')
-      .select('slot,problem_key,status,target_tag,tag2,justification_src')
+      .select('slot,problem_key,status,target_tag,tag2,justification_src,day')
       .eq('handle_id', handleId)
       .order('slot');
     if (secondError) throw secondError;
@@ -346,21 +346,21 @@ describe.skipIf(!integrationEnabled)('local Supabase engine and ladder integrati
     if (timezoneError) throw timezoneError;
 
     const problemKey = problemKeys[0]!;
-    const lateNight = '2026-12-07T17:59:59.000Z';
-    const nextDay = '2026-12-07T18:00:00.000Z';
+    const lateNight = '2024-03-10T17:59:59.000Z';
+    const nextDay = '2024-03-10T18:00:00.000Z';
     const { error: ladderError } = await supabase
       .from('daily_ladders')
       .insert([
         {
           handle_id: handleId,
-          day: '2026-12-07',
+          day: '2024-03-10',
           slot: 1,
           problem_key: problemKey,
           status: 'pending',
         },
         {
           handle_id: handleId,
-          day: '2026-12-08',
+          day: '2024-03-11',
           slot: 1,
           problem_key: problemKey,
           status: 'pending',
@@ -392,12 +392,12 @@ describe.skipIf(!integrationEnabled)('local Supabase engine and ladder integrati
       .select('day,status,solved_at')
       .eq('handle_id', handleId)
       .eq('problem_key', problemKey)
-      .in('day', ['2026-12-07', '2026-12-08'])
+      .in('day', ['2024-03-10', '2024-03-11'])
       .order('day');
     if (boundaryError) throw boundaryError;
     expect(boundaryRows).toEqual([
-      { day: '2026-12-07', status: 'solved', solved_at: lateNight },
-      { day: '2026-12-08', status: 'solved', solved_at: nextDay },
+      { day: '2024-03-10', status: 'solved', solved_at: lateNight },
+      { day: '2024-03-11', status: 'solved', solved_at: nextDay },
     ]);
   });
 

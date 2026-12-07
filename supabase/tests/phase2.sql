@@ -15,7 +15,7 @@ on conflict do nothing;
 insert into handles (id, user_id, platform, handle, status)
 values
   ('30000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', 'codeforces', 'OwnerOne', 'verified'),
-  ('30000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000002', 'codeforces', 'OwnerTwo', 'unverified')
+  ('30000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000002', 'codeforces', 'OwnerOne', 'unverified')
 on conflict do nothing;
 
 insert into submissions (handle_id, external_id, problem_key, verdict, submitted_at)
@@ -25,6 +25,11 @@ on conflict do nothing;
 insert into jobs (type, payload, priority, run_after)
 values ('incremental_sync', '{"handle_id":"30000000-0000-4000-8000-000000000001"}', 5, now())
 on conflict do nothing;
+update jobs set status = 'completed' where status = 'queued';
+update jobs
+set status = 'queued', run_after = now()
+where type = 'incremental_sync'
+  and payload->>'handle_id' = '30000000-0000-4000-8000-000000000001';
 
 insert into verification_challenges (id, handle_id, code, method, expires_at)
 values (
@@ -49,7 +54,7 @@ select is(
   (select count(*)::int
    from handles
    where platform = 'codeforces'
-     and handle_key = 'ownertwo'
+     and handle_key = 'ownerone'
      and status = 'verified'),
   1,
   'claim_verified_handle leaves exactly one verified owner'
@@ -98,12 +103,15 @@ select ok(
   'queued jobs reach dead-letter state through fail_job'
 );
 
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '20000000-0000-4000-8000-000000000002', true);
 select throws_ok(
   $$update handles set status = 'verified' where id = '30000000-0000-4000-8000-000000000002'$$,
   '42501',
   null,
   'client cannot set handle status'
 );
+reset role;
 
 set local role authenticated;
 select set_config('request.jwt.claim.sub', '20000000-0000-4000-8000-000000000002', true);
