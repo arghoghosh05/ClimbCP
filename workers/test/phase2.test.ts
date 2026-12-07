@@ -40,6 +40,15 @@ describe('Phase 2 pure sync logic', () => {
     expect(rows.some((row) => row.problemKey === '3A')).toBe(false);
   });
 
+  it('stores time-to-AC as whole seconds for millisecond-precision timestamps', () => {
+    const [solve] = deriveSolves([
+      { problemKey: '1A', verdict: 'WA', submittedAt: 1000.1 },
+      { problemKey: '1A', verdict: 'AC', submittedAt: 1006.293 },
+    ]);
+
+    expect(solve?.timeToAcS).toBe(6);
+  });
+
   it('computes streaks with timezone boundaries and today-not-solved behavior', () => {
     const now = Date.parse('2026-12-06T12:00:00Z') / 1000;
     const yesterday = Date.parse('2026-12-05T23:30:00Z') / 1000;

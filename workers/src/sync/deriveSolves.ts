@@ -48,7 +48,7 @@ export function deriveSolves(submissions: SubmissionFixture[]): SolveRow[] {
       tle: ordered.filter((item) => item.verdict === 'TLE').length,
       mle: ordered.filter((item) => item.verdict === 'MLE').length,
       re: ordered.filter((item) => item.verdict === 'RE').length,
-      timeToAcS: ac ? ac.submittedAt - firstAttempt.submittedAt : null,
+      timeToAcS: ac ? Math.floor(ac.submittedAt - firstAttempt.submittedAt) : null,
     };
   });
 }
