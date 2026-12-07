@@ -46,6 +46,13 @@ select claim_verified_handle(
   '30000000-0000-4000-8000-000000000002',
   '40000000-0000-4000-8000-000000000001'
 );
+update jobs
+set status = 'completed'
+where status = 'queued'
+  and not (
+    type = 'incremental_sync'
+    and payload->>'handle_id' = '30000000-0000-4000-8000-000000000001'
+  );
 reset role;
 
 select plan(14);

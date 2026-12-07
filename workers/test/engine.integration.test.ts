@@ -275,7 +275,7 @@ describe.skipIf(!integrationEnabled)('local Supabase engine and ladder integrati
       .single();
     if (solvedLadderError) throw solvedLadderError;
     expect(solvedLadder?.status).toBe('solved');
-    expect(solvedLadder?.solved_at).toBe(earliestAc);
+    expect(Date.parse(solvedLadder!.solved_at)).toBe(Date.parse(earliestAc));
 
     const slotThreeKey = firstLadder![2]!.problem_key!;
     const concurrentEarliestAc = new Date(Date.parse(laterAc) + 1000).toISOString();
@@ -325,7 +325,7 @@ describe.skipIf(!integrationEnabled)('local Supabase engine and ladder integrati
       .single();
     if (solvedSlotThreeError) throw solvedSlotThreeError;
     expect(solvedSlotThree?.status).toBe('solved');
-    expect(solvedSlotThree?.solved_at).toBe(concurrentEarliestAc);
+    expect(Date.parse(solvedSlotThree!.solved_at)).toBe(Date.parse(concurrentEarliestAc));
 
     await runLadder(context, handleId);
     const { data: rerunLadder, error: rerunError } = await supabase
@@ -395,7 +395,12 @@ describe.skipIf(!integrationEnabled)('local Supabase engine and ladder integrati
       .in('day', ['2024-03-10', '2024-03-11'])
       .order('day');
     if (boundaryError) throw boundaryError;
-    expect(boundaryRows).toEqual([
+    expect(
+      boundaryRows?.map((row) => ({
+        ...row,
+        solved_at: new Date(row.solved_at).toISOString(),
+      })),
+    ).toEqual([
       { day: '2024-03-10', status: 'solved', solved_at: lateNight },
       { day: '2024-03-11', status: 'solved', solved_at: nextDay },
     ]);
