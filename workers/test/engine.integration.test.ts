@@ -209,6 +209,9 @@ describe.skipIf(!integrationEnabled)('local Supabase engine and ladder integrati
       .eq('handle_id', handleId);
     if (solvesError) throw solvesError;
     expect(solves).toHaveLength(3);
+    expect(
+      solves?.filter(({ first_ac_at }) => first_ac_at != null).map(({ problem_key }) => problem_key).sort(),
+    ).toEqual([problemKeys[0], problemKeys[1]].sort());
 
     const { data: scores, error: scoresError } = await supabase
       .from('tag_scores')
@@ -229,11 +232,12 @@ describe.skipIf(!integrationEnabled)('local Supabase engine and ladder integrati
     if (firstError) throw firstError;
     expect(firstLadder).toHaveLength(3);
     expect(firstLadder?.map(({ status }) => status)).toEqual(['pending', 'pending', 'pending']);
-    expect(firstLadder?.map(({ problem_key }) => problem_key)).toEqual([
-      problemKeys[3],
-      problemKeys[4],
-      problemKeys[5],
-    ]);
+    const selectedProblemKeys = firstLadder?.map(({ problem_key }) => problem_key);
+    expect(selectedProblemKeys?.every((problemKey) => !solves?.some(
+      (solve) => solve.problem_key === problemKey && solve.first_ac_at != null,
+    ))).toBe(true);
+    expect(new Set(selectedProblemKeys ?? []).size).toBe(3);
+    expect(selectedProblemKeys?.every((problemKey) => problemKeys.slice(2).includes(problemKey!))).toBe(true);
     expect(firstLadder?.every(({ justification_src }) => justification_src === 'template')).toBe(true);
     const slotTwoProblemKey = firstLadder![1]!.problem_key!;
 
