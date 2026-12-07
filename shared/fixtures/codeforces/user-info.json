@@ -1,0 +1,9 @@
+{
+  "status": "OK",
+  "result": [{
+    "handle": "Tourist",
+    "rating": 2400,
+    "maxRating": 2500,
+    "rank": "international grandmaster"
+  }]
+}

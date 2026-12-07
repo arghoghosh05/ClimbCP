@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "scripts": {
+    "flutter:test": "cd app && flutter test",
+    "flutter:analyze": "cd app && flutter analyze",
+    "worker:test": "cd workers && npm test",
+    "sql:test": "supabase test db",
+    "sql:start": "supabase start",
+    "sql:stop": "supabase stop"
+  }
+}

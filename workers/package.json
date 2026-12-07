@@ -1,0 +1,20 @@
+{
+  "name": "climbcp-workers",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.json",
+    "problemset-refresh": "tsx scripts/problemset-refresh.ts",
+    "sync-drain": "tsx scripts/sync-drain.ts"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2.57.4"
+  },
+  "devDependencies": {
+    "@types/node": "24.3.0",
+    "tsx": "4.20.5",
+    "typescript": "5.9.2",
+    "vitest": "3.2.4"
+  }
+}

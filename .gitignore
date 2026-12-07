@@ -4,10 +4,14 @@
 .env
 .env.*
 *.local
+app/.env.app.local
 *.keystore
 *service-account*.json
 google-services.json
 GoogleService-Info.plist
+.env*
+*.local
+*service-account*.json
 
 # Node / TypeScript
 node_modules/

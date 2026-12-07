@@ -1,0 +1,6 @@
+{
+  "status": "OK",
+  "result": [
+    {"ratingUpdateTimeSeconds": 1700000000, "newRating": 2400}
+  ]
+}

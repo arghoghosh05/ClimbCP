@@ -1,0 +1,13 @@
+{
+  "status": "OK",
+  "result": {
+    "problems": [
+      {"contestId": 1420, "index": "C", "name": "Test Problem", "rating": 1600, "tags": ["dp"]},
+      {"contestId": 1421, "index": "A", "name": "April Fools Test", "rating": 800, "tags": ["*special", "April Fools"]}
+    ],
+    "problemStatistics": [
+      {"contestId": 1420, "index": "C", "solvedCount": 900},
+      {"contestId": 1421, "index": "A", "solvedCount": 1200}
+    ]
+  }
+}

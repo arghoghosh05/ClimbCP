@@ -1,0 +1,8 @@
+{
+  "status": "OK",
+  "result": [
+    {"id": 1, "problem": {"contestId": 1420, "index": "C"}, "verdict": "OK", "creationTimeSeconds": 1700000000, "participantType": "CONTESTANT"},
+    {"id": 2, "problem": {"contestId": 1421, "index": "A"}, "verdict": "OK", "creationTimeSeconds": 1700000100, "participantType": "CONTESTANT"},
+    {"id": 3, "problem": {"contestId": 1421, "index": "A"}, "verdict": "WRONG_ANSWER", "creationTimeSeconds": 1699999900, "participantType": "CONTESTANT"}
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "status": "OK",
+  "result": [
+    {"id": 2000, "name": "Round 2000", "startTimeSeconds": 1800000000, "durationSeconds": 7200, "phase": "BEFORE", "type": "CF"}
+  ]
+}
